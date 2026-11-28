@@ -7,11 +7,21 @@ CLI: translator.py <source.fth> <target.bin> [--debug]
 from __future__ import annotations
 
 import sys
+from collections import ChainMap
+from collections.abc import Container, Iterator
+from dataclasses import dataclass
+from pathlib import Path
 
 from isa import Instruction, Opcode, to_bytes, to_hex
 
 _MMIO_OUT = 0xFFFFFFF2
 _MMIO_IN = 0xFFFFFFF0
+_OPERAND_TOKS = frozenset({":", "variable", "constant", "'", "[char]"})
+_DIRECTIVE_OPERANDS = {"#include": 1, "usenamespace": 1, "static_string": 2}
+
+
+class _TranslateError(Exception):
+    """Ошибка трансляции Forth-программы."""
 
 
 def _is_str_prefix(source: str, i: int) -> bool:
@@ -35,6 +45,23 @@ def _read_string_token(source: str, i: int) -> tuple[str, int]:
     return source[i:end], end
 
 
+def _read_token(source: str, i: int, quote_directive: str | None) -> tuple[str, int]:
+    if quote_directive is not None and source[i] == '"':
+        end = source.find('"', i + 1)
+        if end == -1:
+            message = f"Незакрытая кавычка после {quote_directive}"
+            raise _TranslateError(message)
+        return source[i : end + 1], end + 1
+
+    if _is_str_prefix(source, i):
+        return _read_string_token(source, i)
+
+    end = i + 1
+    while end < len(source) and source[end] not in " \t\n\r":
+        end += 1
+    return source[i:end], end
+
+
 def tokenize(source: str) -> list[str]:
     """Разбить исходник Forth на список токенов.
 
@@ -52,6 +79,8 @@ def tokenize(source: str) -> list[str]:
     tokens: list[str] = []
     i = 0
     n = len(source)
+    pending_operands = 0
+    quote_directive: str | None = None
     while i < n:
         ch = source[i]
         prev_ws = i == 0 or source[i - 1] in " \t\n\r"
@@ -62,16 +91,136 @@ def tokenize(source: str) -> list[str]:
             i = _skip_block_comment(source, i + 1)
         elif ch == "\\" and prev_ws:
             i = _skip_line_comment(source, i + 1)
-        elif _is_str_prefix(source, i):
-            tok, i = _read_string_token(source, i)
-            tokens.append(tok)
         else:
-            j = i
-            while j < n and source[j] not in " \t\n\r":
-                j += 1
-            tokens.append(source[i:j])
-            i = j
+            tok, i = _read_token(source, i, quote_directive if pending_operands == 1 else None)
+            tokens.append(tok)
+            if pending_operands:
+                pending_operands -= 1
+            else:
+                pending_operands = _DIRECTIVE_OPERANDS.get(tok, int(tok.lower() in _OPERAND_TOKS))
+                quote_directive = tok if tok in ("#include", "static_string") else None
     return tokens
+
+
+_Symbol = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class _Scope:
+    namespace: str = ""
+    opened: frozenset[str] = frozenset()
+
+    def qualify(self, name: str) -> _Symbol:
+        return self.namespace, name
+
+    def resolve(self, name: str, symbols: Container[_Symbol]) -> _Symbol | None:
+        local = self.qualify(name)
+        if local in symbols:
+            return local
+
+        namespace, _, word = name.rpartition(".")
+        while namespace:
+            if (namespace, word) in symbols:
+                return namespace, word
+            namespace, _, suffix = namespace.rpartition(".")
+            word = f"{suffix}.{word}"
+
+        matches = [(ns, name) for ns in self.opened if (ns, name) in symbols]
+        if len(matches) > 1:
+            choices = ", ".join(f"{ns}.{word}" for ns, word in sorted(matches))
+            message = f"Неоднозначное слово {name!r}: {choices}"
+            raise _TranslateError(message)
+        return matches[0] if matches else None
+
+
+def _read_operand(tokens: Iterator[str], tok: str) -> str:
+    operand = next(tokens, None)
+    if operand is None:
+        message = f"Ожидался аргумент после {tok}"
+        raise _TranslateError(message)
+    return operand
+
+
+def _expand_static_string(tokens: Iterator[str]) -> tuple[str, ...]:
+    name = _read_operand(tokens, "static_string")
+    literal = _read_operand(tokens, f"static_string {name}")
+    if len(literal) < 2 or literal[0] != '"' or literal[-1] != '"':
+        message = f"Ожидалась строка в кавычках после static_string {name}"
+        raise _TranslateError(message)
+    return "variable", name, f'S" {literal[1:]}', name, "!"
+
+
+def _include_tokens(
+    path: Path,
+    included: dict[str, Path],
+    stack: tuple[Path, ...],
+) -> Iterator[tuple[str, _Scope]]:
+    path = path.resolve()
+    if path in stack:
+        chain = " -> ".join(file.name for file in (*stack, path))
+        message = f"Циклический #include: {chain}"
+        raise _TranslateError(message)
+
+    namespace = path.stem
+    previous = included.get(namespace)
+    if previous == path:
+        return
+    if previous is not None:
+        message = f"Пространство имён {namespace!r} занято файлами {previous} и {path}"
+        raise _TranslateError(message)
+
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        message = f"Ошибка чтения #include {path}: {exc}"
+        raise _TranslateError(message) from exc
+
+    included[namespace] = path
+    yield from _scoped_tokens(source, path, _Scope(namespace), included, (*stack, path))
+
+
+def _scoped_tokens(  # noqa: C901
+    source: str,
+    path: Path | None,
+    scope: _Scope,
+    included: dict[str, Path],
+    stack: tuple[Path, ...],
+) -> Iterator[tuple[str, _Scope]]:
+    tokens = iter(tokenize(source))
+    directory = path.parent if path is not None else Path.cwd()
+    in_def = False
+    for tok in tokens:
+        if tok == "#include":
+            if in_def:
+                message = "#include допускается только вне определения слова"
+                raise _TranslateError(message)
+            operand = _read_operand(tokens, tok)
+            filename = operand[1:-1] if operand.startswith('"') else operand
+            yield from _include_tokens(directory / filename, included, stack)
+            continue
+        if tok == "usenamespace":
+            namespace = _read_operand(tokens, tok)
+            if namespace not in included:
+                message = f"Пространство имён {namespace!r} ещё не подключено"
+                raise _TranslateError(message)
+            scope = _Scope(scope.namespace, scope.opened | {namespace})
+            continue
+        if tok == "static_string":
+            if in_def:
+                message = "static_string допускается только вне определения слова"
+                raise _TranslateError(message)
+            yield from ((expanded, scope) for expanded in _expand_static_string(tokens))
+            continue
+
+        yield tok, scope
+        if tok.lower() in _OPERAND_TOKS:
+            yield _read_operand(tokens, tok), scope
+        if tok in (":", ";"):
+            in_def = tok == ":"
+
+    if in_def and scope.namespace:
+        message = f"Незакрытое определение слова в {path}"
+        raise _TranslateError(message)
 
 
 def _lit(code: list[Instruction], val: int) -> None:
@@ -226,10 +375,6 @@ _BUILTINS: dict[str, Opcode] = {
 }
 
 
-class _TranslateError(Exception):
-    """Ошибка трансляции Forth-программы."""
-
-
 def _handle_string_token(
     tok: str,
     cur: list[Instruction],
@@ -250,25 +395,24 @@ def _handle_string_token(
 
 def _handle_special(  # noqa: C901
     tok: str,
-    tokens: list[str],
+    tokens: list[tuple[str, _Scope]],
     idx: int,
+    scope: _Scope,
     cur: list[Instruction],
     word_code: list[Instruction],
-    word_dict: dict[str, int],
-    const_dict: dict[str, int],
+    word_dict: dict[_Symbol, int],
+    const_dict: dict[_Symbol, int],
     ctrl: list[int],
     data_section: list[int],
     data_base: int,
-    addr_print_cstr: int,
-    addr_print_num: int,
     word_code_base: int,
     in_def: bool,
 ) -> tuple[int, bool, list[Instruction]]:
     """Обработать управляющие токены. Возвращает (новый_idx, новый_in_def, новый_cur)."""
     if tok == ":":
-        name = tokens[idx]
+        name = tokens[idx][0]
         idx += 1
-        word_dict[name] = word_code_base + _wlen(word_code)
+        word_dict[scope.qualify(name)] = word_code_base + _wlen(word_code)
         return idx, True, word_code
 
     if tok == ";":
@@ -317,12 +461,12 @@ def _handle_special(  # noqa: C901
         return idx, in_def, cur
 
     if tok == "variable":
-        name = tokens[idx]
+        name = tokens[idx][0]
         idx += 1
         var_offset = len(data_section)
         data_section.append(0)
         proc_addr = word_code_base + _wlen(word_code)
-        word_dict[name] = proc_addr
+        word_dict[scope.qualify(name)] = proc_addr
         _lit(word_code, data_base + var_offset * _BYTES_PER_WORD)
         _op(word_code, Opcode.RET)
         return idx, in_def, cur
@@ -337,25 +481,26 @@ def _handle_special(  # noqa: C901
         return idx, in_def, cur
 
     if tok == "constant":
-        name = tokens[idx]
+        name = tokens[idx][0]
         idx += 1
         if not cur or cur[-1].get("opcode") != Opcode.LIT:
             raise _TranslateError(name)
         val = cur[-1].get("operand", 0)
         cur.pop()
-        const_dict[name] = val
+        const_dict[scope.qualify(name)] = val
         return idx, in_def, cur
 
     if tok == "'":
-        name = tokens[idx]
+        name = tokens[idx][0]
         idx += 1
-        if name not in word_dict:
+        key = scope.resolve(name, word_dict)
+        if key is None:
             raise _TranslateError(name)
-        _lit(cur, word_dict[name])
+        _lit(cur, word_dict[key])
         return idx, in_def, cur
 
     if tok.upper() == "[CHAR]":
-        ch = tokens[idx]
+        ch = tokens[idx][0]
         idx += 1
         _lit(cur, ord(ch[0]))
         return idx, in_def, cur
@@ -453,7 +598,7 @@ _CONTROL_TOKS = frozenset(
 
 
 def _compile_tokens(  # noqa: C901
-    tokens: list[str],
+    tokens: list[tuple[str, _Scope]],
     addr_print_cstr: int,
     addr_print_num: int,
     word_code_base: int,
@@ -468,15 +613,16 @@ def _compile_tokens(  # noqa: C901
     word_code: list[Instruction] = []
     main_code: list[Instruction] = []
     data_section: list[int] = []
-    word_dict: dict[str, int] = {}
-    const_dict: dict[str, int] = {}
+    word_dict: dict[_Symbol, int] = {}
+    const_dict: dict[_Symbol, int] = {}
+    symbols = ChainMap(word_dict, const_dict)
     ctrl: list[int] = []
     in_def = False
     cur: list[Instruction] = main_code
 
     i = 0
     while i < len(tokens):
-        tok = tokens[i]
+        tok, scope = tokens[i]
         i += 1
 
         if tok.startswith('." ') or tok.startswith('S" '):
@@ -488,6 +634,7 @@ def _compile_tokens(  # noqa: C901
                 tok,
                 tokens,
                 i,
+                scope,
                 cur,
                 word_code,
                 word_dict,
@@ -495,8 +642,6 @@ def _compile_tokens(  # noqa: C901
                 ctrl,
                 data_section,
                 data_base,
-                addr_print_cstr,
-                addr_print_num,
                 word_code_base,
                 in_def,
             )
@@ -518,12 +663,12 @@ def _compile_tokens(  # noqa: C901
         if _emit_builtin_word(tok, cur, addr_print_num):
             continue
 
-        if tok in word_dict:
-            _op(cur, Opcode.CALL, word_dict[tok])
-            continue
-
-        if tok in const_dict:
-            _lit(cur, const_dict[tok])
+        key = scope.resolve(tok, symbols)
+        if key is not None:
+            if key in word_dict:
+                _op(cur, Opcode.CALL, word_dict[key])
+            else:
+                _lit(cur, const_dict[key])
             continue
 
         try:
@@ -562,8 +707,10 @@ def _layout(
     return jmp + runtime + word_code + main_code + data
 
 
-def translate(source: str) -> list[Instruction]:
+def translate(source: str, *, source_path: str | Path | None = None) -> list[Instruction]:
     """Транслировать Forth-исходник в список инструкций.
+
+    source_path задаёт путь к исходнику для разрешения относительных #include.
 
     >>> instrs = translate("2 3 +")
     >>> from isa import Opcode
@@ -575,7 +722,9 @@ def translate(source: str) -> list[Instruction]:
     >>> Opcode.MUL in [i["opcode"] for i in instrs2]
     True
     """
-    tokens = tokenize(source)
+    path = Path(source_path).resolve() if source_path is not None else None
+    stack = (path,) if path is not None else ()
+    tokens = list(_scoped_tokens(source, path, _Scope(), {}, stack))
 
     rt_cstr, addr_cstr = _build_print_cstr(_BYTES_PER_WORD)
     rt_num, addr_num = _build_print_num(_BYTES_PER_WORD + _wlen(rt_cstr))
@@ -609,7 +758,10 @@ def main() -> None:
     with open(src_path, encoding="utf-8") as f:
         source = f.read()
 
-    code = translate(source)
+    try:
+        code = translate(source, source_path=src_path)
+    except _TranslateError as exc:
+        sys.exit(f"{src_path}: {exc}")
     binary = to_bytes(code)
 
     with open(bin_path, "wb") as f:

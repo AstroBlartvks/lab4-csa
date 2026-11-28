@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import struct
 import sys
 from collections.abc import Callable
+from pathlib import Path
+from typing import TextIO
 
 from cache import Cache, CacheStats, MainMemory
 from isa import Instruction, Opcode, from_bytes, to_bytes
@@ -75,29 +78,51 @@ class MMIOController:
       0xFFFFFFF2  OUT_PORT  - запись токена в output-буфер
     """
 
-    def __init__(self, input_tokens: list[int]) -> None:
+    def __init__(
+        self,
+        input_tokens: list[int],
+        *,
+        input_stream: TextIO | None = None,
+        output_stream: TextIO | None = None,
+    ) -> None:
         self._input = list(input_tokens)
+        self._input_stream = input_stream
+        self._output_stream = output_stream
         self.output: list[int] = []
 
     def read(self, addr: int) -> int:
         """Прочитать из порта. Вызов IN_PORT при пустом буфере → EOFError."""
         if addr == MMIO_IN_PORT:
+            self._fill_input()
             if not self._input:
                 raise EOFError
             return self._input.pop(0)
         if addr == MMIO_IN_STATUS:
+            self._fill_input()
             return 1 if self._input else 0
         return 0
+
+    def _fill_input(self) -> None:
+        if self._input or self._input_stream is None:
+            return
+        line = self._input_stream.readline()
+        if line:
+            self._input.extend(map(ord, line))
+        else:
+            self._input_stream = None
 
     def write(self, addr: int, val: int) -> None:
         """Записать в порт."""
         if addr == MMIO_OUT_PORT:
             self.output.append(val)
+            if self._output_stream is not None:
+                self._output_stream.write(chr(val))
+                self._output_stream.flush()
             log.debug("output: %d (0x%02X)", val, val & 0xFF)
 
     def is_eof(self) -> bool:
         """True если входной буфер исчерпан."""
-        return not self._input
+        return not self._input and self._input_stream is None
 
 
 class DataPath:
@@ -351,6 +376,10 @@ def simulation(
     code: list[Instruction],
     input_tokens: list[int],
     limit: int = 1_000_000,
+    *,
+    input_stream: TextIO | None = None,
+    output_stream: TextIO | None = None,
+    dump_path: Path | None = None,
 ) -> tuple[list[int], int, CacheStats]:
     """Запустить симуляцию. Вернуть (output, ticks, cache_stats).
 
@@ -364,7 +393,7 @@ def simulation(
     True
     """
     ram = MainMemory(_MEM_SIZE)
-    mmio = MMIOController(input_tokens)
+    mmio = MMIOController(input_tokens, input_stream=input_stream, output_stream=output_stream)
     cache = Cache(ram, mmio=mmio)
     dp = DataPath(cache)
     cu = ControlUnit(dp, cache)
@@ -397,6 +426,12 @@ def simulation(
     if ticks >= limit:
         log.warning("Simulation limit reached (%d ticks)", limit)
 
+    if dump_path is not None:
+        dump_path.write_text(
+            "".join(f"{index * 4:08X}: {word & 0xFFFFFFFF:08X}\n" for index, word in enumerate(cache.snapshot())),
+            encoding="ascii",
+        )
+
     log.info("output: %r", mmio.output)
     log.info("ticks: %d", ticks)
     log.info(
@@ -418,30 +453,39 @@ def _mnemonic_of_ir(ir: int) -> str:
 
 
 def main() -> None:
-    """Запуск симуляции из командной строки.
+    """Запуск симуляции из командной строки."""
+    parser = argparse.ArgumentParser(description="Run the Forth stack machine simulator.")
+    parser.add_argument("program", type=Path, help="compiled program (.bin)")
+    input_mode = parser.add_mutually_exclusive_group(required=True)
+    input_mode.add_argument("input_file", type=Path, nargs="?", help="UTF-8 input file")
+    input_mode.add_argument("--interactive", action="store_true", help="read and write directly in the terminal")
+    parser.add_argument("--log", action="store_true", help="send the execution trace to stderr")
+    parser.add_argument("--log-file", type=Path, help="write the execution trace to a file")
+    parser.add_argument("--dump", type=Path, help="write the final memory dump to a file")
+    args = parser.parse_args()
 
-    Использование: machine.py <code.bin> <input.txt> [--log]
-    """
-    args = sys.argv[1:]
-    enable_log = "--log" in args
-    args = [a for a in args if a != "--log"]
+    if args.log or args.log_file is not None:
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="%(levelname)-7s %(module)s:%(funcName)-13s %(message)s",
+            filename=args.log_file,
+            filemode="w",
+            encoding="utf-8",
+        )
 
-    if len(args) < 2:
-        print("Usage: machine.py <code.bin> <input.txt> [--log]", file=sys.stderr)
-        sys.exit(1)
-
-    if enable_log:
-        logging.basicConfig(level=logging.DEBUG, format="%(levelname)-7s %(module)s:%(funcName)-13s %(message)s")
-
-    with open(args[0], "rb") as f:
-        code = from_bytes(f.read())
-
-    with open(args[1], encoding="utf-8") as f:
-        text = f.read()
-    input_tokens = [ord(c) for c in text]
-
-    output, ticks, stats = simulation(code, input_tokens)
-    print("".join(chr(v) for v in output))
+    code = from_bytes(args.program.read_bytes())
+    input_tokens = list(map(ord, args.input_file.read_text(encoding="utf-8"))) if args.input_file is not None else []
+    output, ticks, stats = simulation(
+        code,
+        input_tokens,
+        input_stream=sys.stdin if args.interactive else None,
+        output_stream=sys.stdout if args.interactive else None,
+        dump_path=args.dump,
+    )
+    if not args.interactive:
+        print("".join(chr(v) for v in output))
+    elif output and output[-1] != 10:
+        print()
     print(f"ticks: {ticks}")
     print(f"cache: hits={stats.hits} misses={stats.misses} writebacks={stats.writebacks}")
 

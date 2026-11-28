@@ -76,6 +76,10 @@ class MainMemory:
         for i, w in enumerate(words):
             self._data[base + i] = w
 
+    def snapshot(self) -> list[int]:
+        """Скопировать слова основной памяти."""
+        return self._data.copy()
+
 
 class Cache:
     """Direct-mapped write-back write-allocate кеш.
@@ -181,6 +185,15 @@ class Cache:
         """Результат последнего read-запроса. Вызывать после is_busy() == False."""
         assert not self._busy, "response() вызван пока кеш занят"
         return self._result
+
+    def snapshot(self) -> list[int]:
+        """Снимок памяти с учётом записей, которые ещё находятся в кеше."""
+        words = self._ram.snapshot()
+        for index, line in enumerate(self._cache):
+            if line.valid and line.dirty:
+                start = _line_byte_base(line.tag, index) >> 2
+                words[start : start + self._wpl] = line.data
+        return words
 
     def _execute(self) -> None:
         addr = self._addr

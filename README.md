@@ -41,23 +41,26 @@
 program     ::= { token } ;
 token       ::= number | string_lit | dot_string
               | colon_def | word_use | comment
-              | char_lit | tick ;
+              | char_lit | tick | include | use_namespace | static_string ;
 number      ::= [ "-" ] digit { digit }
               | "0x" hexdigit { hexdigit } ;
 string_lit  ::= 'S" '   { char_except_quote } '"' ;
 dot_string  ::= '." '   { char_except_quote } '"' ;
+static_string ::= "static_string" name '"' { char_except_quote } '"' ;
 colon_def   ::= ":" name { token } ";" ;
 word_use    ::= name ;
 comment     ::= "(" { char_except_rparen } ")"
               | "\" { char } end_of_line ;
 char_lit    ::= "[char]" name ;
 tick        ::= "'" name ;    (* push execution token *)
+include     ::= "#include" path ;
+use_namespace ::= "usenamespace" name ;
 ```
 
 Семантика:
 
 - **Стратегия вычислений** - строгая, слева направо. Forth по своей природе eager.
-- **Область видимости** - глобальная. Все определения видны после момента объявления.
+- **Область видимости** - определения файла видны с места объявления. К определениям из подключённых файлов обращаются через имя пространства или `usenamespace`.
 - **Типизация** - динамическая, фактически бестиповая: всё на стеке - 32-битное знаковое слово, интерпретация зависит от операции.
 - **Литералы:**
     - числа компилируются в `LIT` + следующее слово памяти инструкций со значением;
@@ -79,9 +82,26 @@ tick        ::= "'" name ;    (* push execution token *)
 | Управление | `if ... else ... then`, `begin ... until`, `begin ... while ... repeat` |
 | I/O (через MMIO) | `key emit cr .` |
 | Определения | `: ... ;`, `variable`, `allot`, `constant` |
-| Строки | `." text"`, `S" text"`, `[char] X` |
+| Строки | `." text"`, `S" text"`, `static_string name "text"`, `[char] X` |
 | Execution token | `' word`, `execute` |
+| Подключение файлов | `#include path`, `usenamespace name` |
 | Прочее | `exit` |
+
+`static_string hello "hi"` объявляет переменную `hello` и сохраняет в ней адрес строки. `hello @` кладёт этот адрес на стек. Объявление пишется вне тела слова, а текст начинается сразу после открывающей кавычки.
+
+Если в `test.fth` записано `: hello ." Привет" cr ;`, соседний `main.fth` может вызвать `hello` двумя способами.
+
+```forth
+#include "test.fth"
+test.hello
+
+usenamespace test
+hello
+```
+
+Имя пространства берётся из имени файла без расширения. `#include` пишется вне определения слова. Относительный путь считается от файла с директивой, в том числе при вложенном подключении. Кавычки нужны для пути с пробелами. Каждый файл подключается один раз, а его код вне определений вставляется в месте первого `#include`.
+
+`usenamespace` действует с места объявления до конца текущего файла. Пространства имён применяются к процедурам, переменным, константам и `' word`. При совпадении имён собственное определение файла имеет приоритет. Если одно имя найдено в нескольких открытых пространствах, укажи его полностью, например `test.hello`.
 
 ## Организация памяти
 
