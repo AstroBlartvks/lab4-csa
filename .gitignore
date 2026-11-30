@@ -4,6 +4,7 @@
 /os/logs/
 /os/dump/
 /disk.disk
+disk.disk.bak
 
 # Python
 __pycache__/

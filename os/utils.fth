@@ -1,5 +1,3 @@
-#define disk-addr 0xFFFFFFF3
-#define disk-data 0xFFFFFFF4
 
 variable _inited_power10
 
@@ -30,15 +28,6 @@ variable temp_pN_arr 40 allot
     0X5F5E100 temp_pN_arr 8 cells + !
     0X3B9ACA00 temp_pN_arr 9 cells + !
     1 _inited_power10 !
-
-    0 disk-addr !
-    1337 disk-data !
-    disk-data @ 
-    1337 <> if
-        ." Ошибка инициализации: не удалось записать в диск" cr
-    else
-        ." Инициализация прошла успешно" cr
-    then
 
 
 variable _result_safe_atoi32

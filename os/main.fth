@@ -1,6 +1,7 @@
 #include "strio.fth"
 #include "io.fth"
 #include "utils.fth"
+#include "mkfs.fth"
 
 #include "calc.fth"
 #include "help.fth"
@@ -16,11 +17,16 @@ static_string command_calc "calc"
 \\os init
 utils._init_p10
 1 system_work !
+drop
 
-command_input @ io.print_string
+mkfs.init
+1 = if 0 system_work ! then
+drop
+
 
 \\ os start
 begin
+    command_input @ io.print_string
     system_work @ if 0xFFFFFFF1 @ else 0 then
 while
     user_command_ptr io.read_line
@@ -33,6 +39,4 @@ while
 
     user_command_ptr command_help @ strio.strcmp
     0= if help.main then
-
-    command_input @ io.print_string
 repeat
