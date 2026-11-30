@@ -63,7 +63,7 @@ variable _temp_i_safe_atoi32
         _temp_i_safe_atoi32 @ 1 + _temp_i_safe_atoi32 !
     repeat
     drop drop
-    _result_safe_atoi32 @ _sign_atoi32 @ * 0 0
+    _result_safe_atoi32 @ _sign_atoi32 @ * 0
 ;
 
 

@@ -273,3 +273,32 @@ def _line_byte_base(tag: int, index: int) -> int:
     """Байтовый адрес первого слова строки (tag, index)."""
     word_base = (tag << (_OFFSET_BITS + _INDEX_BITS)) | (index << _OFFSET_BITS)
     return word_base << 2
+
+
+class MainDisk:
+    """Создание диска.
+
+    Адресация байтовая: снаружи все адреса в байтах и выровнены на 4.
+    Внутри хранится list[int] из 32-битных слов (индекс = addr >> 2).
+    Размер ``size`` задаётся в словах. Все задержки - ответственность Cache.
+    """
+
+    def __init__(self, size: int = 65536) -> None:
+        self._data = [0] * size
+
+    def read(self, addr: int) -> int:
+        """Прочитать слово по байтовому адресу (выровнен на 4)."""
+        assert addr & 3 == 0, f"unaligned read at 0x{addr:08X}"
+        return self._data[addr >> 2]
+
+    def write(self, addr: int, val: int) -> None:
+        """Записать слово по байтовому адресу (выровнен на 4)."""
+        assert addr & 3 == 0, f"unaligned write at 0x{addr:08X}"
+        self._data[addr >> 2] = val
+
+    def load_image(self, words: list[int], at: int = 0) -> None:
+        """Загрузить список слов начиная с байтового адреса at (выровнен на 4)."""
+        assert at & 3 == 0, f"unaligned load at 0x{at:08X}"
+        base = at >> 2
+        for i, w in enumerate(words):
+            self._data[base + i] = w
