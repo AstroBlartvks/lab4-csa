@@ -12,7 +12,6 @@ static_string command_input ">> "
 static_string command_quit "quit"
 static_string command_help "help"
 static_string command_calc "calc"
-static_string welcome_user "Добро пожаловать, пользователь"
 
 \\os init
 utils._init_p10
@@ -21,7 +20,6 @@ utils._init_p10
 command_input @ io.print_string
 
 \\ os start
-welcome_user @ io.print_string cr
 begin
     system_work @ if 0xFFFFFFF1 @ else 0 then
 while
