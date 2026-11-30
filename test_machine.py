@@ -7,13 +7,36 @@
     RET:  LatchPc(FromTors), RStackPop()
 """
 
+from pathlib import Path
+
+import pytest
+
 from cache import Cache, MainMemory
-from machine import DataPath
+from machine import DataPath, simulation
 from microcode import PcSel, TorsSel
+from translator import translate
 
 
 def _fresh_dp() -> DataPath:
     return DataPath(Cache(MainMemory(size=256)))
+
+
+def test_disk_mmio_persists_between_simulations(tmp_path: Path) -> None:
+    disk = tmp_path / "disk.disk"
+    program = translate("12 0xFFFFFFF3 ! 42 0xFFFFFFF4 ! 0xFFFFC 0xFFFFFFF3 ! -1 0xFFFFFFF4 !")
+    simulation(program, [], disk_path=disk)
+    assert disk.stat().st_size == 1024 * 1024
+
+    program = translate("12 0xFFFFFFF3 ! 0xFFFFFFF3 @ . cr 0xFFFFFFF4 @ . cr 0xFFFFC 0xFFFFFFF3 ! 0xFFFFFFF4 @ . cr")
+    output, _, _ = simulation(program, [], disk_path=disk)
+    assert "".join(map(chr, output)) == "12\n42\n-1\n"
+
+
+@pytest.mark.parametrize("offset", [-4, 1, 0x100000])
+def test_disk_rejects_invalid_word_address(tmp_path: Path, offset: int) -> None:
+    program = translate(f"{offset} 0xFFFFFFF3 ! 42 0xFFFFFFF4 !")
+    with pytest.raises(ValueError, match="Invalid disk word address"):
+        simulation(program, [], disk_path=tmp_path / "disk.disk")
 
 
 def test_call_call_ret_ret_return_stack() -> None:

@@ -14,6 +14,7 @@ $sourceFile = Join-Path $PSScriptRoot 'main.fth'
 $binaryFile = Join-Path $binDir 'main.bin'
 $logFile = Join-Path $logDir 'main.log'
 $dumpFile = Join-Path $dumpDir 'memory.txt'
+$diskFile = Join-Path $projectDir 'disk.disk'
 $translator = Join-Path $projectDir 'translator.py'
 $machine = Join-Path $projectDir 'machine.py'
 
@@ -32,5 +33,5 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 New-Item -ItemType Directory -Path $logDir, $dumpDir -Force | Out-Null
-& python -B $machine $binaryFile $inputArg --log-file $logFile --dump $dumpFile
+& python -B $machine $binaryFile $inputArg --log-file $logFile --dump $dumpFile --disk $diskFile
 exit $LASTEXITCODE

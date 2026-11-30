@@ -3,6 +3,7 @@
 *.bin.hex
 /os/logs/
 /os/dump/
+/disk.disk
 
 # Python
 __pycache__/

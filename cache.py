@@ -11,7 +11,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     from machine import MMIOController
@@ -276,29 +277,34 @@ def _line_byte_base(tag: int, index: int) -> int:
 
 
 class MainDisk:
-    """Создание диска.
+    """Файловый образ диска с 32-битными словами в порядке big-endian."""
 
-    Адресация байтовая: снаружи все адреса в байтах и выровнены на 4.
-    Внутри хранится list[int] из 32-битных слов (индекс = addr >> 2).
-    Размер ``size`` задаётся в словах. Все задержки - ответственность Cache.
-    """
+    SIZE = 1024 * 1024
 
-    def __init__(self, size: int = 65536) -> None:
-        self._data = [0] * size
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        with path.open("a+b") as image:
+            size = image.seek(0, 2)
+            if size == 0:
+                image.truncate(self.SIZE)
+            elif size != self.SIZE:
+                message = f"Disk image {path} is {size} bytes, expected {self.SIZE}"
+                raise ValueError(message)
+
+    def _seek_word(self, image: BinaryIO, addr: int) -> None:
+        if not 0 <= addr <= self.SIZE - 4 or addr % 4:
+            message = f"Invalid disk word address: {addr:#x}"
+            raise ValueError(message)
+        image.seek(addr)
 
     def read(self, addr: int) -> int:
         """Прочитать слово по байтовому адресу (выровнен на 4)."""
-        assert addr & 3 == 0, f"unaligned read at 0x{addr:08X}"
-        return self._data[addr >> 2]
+        with self._path.open("rb") as image:
+            self._seek_word(image, addr)
+            return int.from_bytes(image.read(4), "big")
 
     def write(self, addr: int, val: int) -> None:
         """Записать слово по байтовому адресу (выровнен на 4)."""
-        assert addr & 3 == 0, f"unaligned write at 0x{addr:08X}"
-        self._data[addr >> 2] = val
-
-    def load_image(self, words: list[int], at: int = 0) -> None:
-        """Загрузить список слов начиная с байтового адреса at (выровнен на 4)."""
-        assert at & 3 == 0, f"unaligned load at 0x{at:08X}"
-        base = at >> 2
-        for i, w in enumerate(words):
-            self._data[base + i] = w
+        with self._path.open("r+b") as image:
+            self._seek_word(image, addr)
+            image.write((val & 0xFFFFFFFF).to_bytes(4, "big"))

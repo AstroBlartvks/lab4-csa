@@ -41,12 +41,13 @@
 program     ::= { token } ;
 token       ::= number | string_lit | dot_string
               | colon_def | word_use | comment
-              | char_lit | tick | include | use_namespace | static_string ;
+              | char_lit | tick | include | use_namespace | static_string | define ;
 number      ::= [ "-" ] digit { digit }
               | "0x" hexdigit { hexdigit } ;
 string_lit  ::= 'S" '   { char_except_quote } '"' ;
 dot_string  ::= '." '   { char_except_quote } '"' ;
 static_string ::= "static_string" name '"' { char_except_quote } '"' ;
+define      ::= "#define" name number ;
 colon_def   ::= ":" name { token } ";" ;
 word_use    ::= name ;
 comment     ::= "(" { char_except_rparen } ")"
@@ -81,13 +82,23 @@ use_namespace ::= "usenamespace" name ;
 | Адресная арифметика | `cells` ( n -> n*4 ), `cell+` ( a -> a+4 ), `chars`, `char+` |
 | Управление | `if ... else ... then`, `begin ... until`, `begin ... while ... repeat` |
 | I/O (через MMIO) | `key emit cr .` |
-| Определения | `: ... ;`, `variable`, `allot`, `constant` |
+| Определения | `: ... ;`, `variable`, `allot`, `constant`, `#define name number` |
 | Строки | `." text"`, `S" text"`, `static_string name "text"`, `[char] X` |
 | Execution token | `' word`, `execute` |
 | Подключение файлов | `#include path`, `usenamespace name` |
 | Прочее | `exit` |
 
 `static_string hello "hi"` объявляет переменную `hello` и сохраняет в ней адрес строки. `hello @` кладёт этот адрес на стек. Объявление пишется вне тела слова, а текст начинается сразу после открывающей кавычки.
+
+`#define` объявляет числовую константу. С места объявления каждое использование имени компилируется в `LIT` со значением числа. В подключаемом файле константа относится к его пространству имён.
+
+~~~forth
+#define disk-addr 0xFFFFFFF3
+#define disk-data 0xFFFFFFF4
+
+12 disk-addr !
+42 disk-data !
+~~~
 
 Если в `test.fth` записано `: hello ." Привет" cr ;`, соседний `main.fth` может вызвать `hello` двумя способами.
 
@@ -105,7 +116,7 @@ hello
 
 ## Организация памяти
 
-Фон Нейман: единое 32-битное адресное пространство, **байтовая адресация**. Машинное слово = 32 бита = 4 байта. Адреса инструкций и данных кратны 4 (обычная инструкция занимает 4 байта, `LIT` - 8 байт). MMIO-порты доступны по байтовым адресам `0xFFFFFFF0..F2` (без выравнивания - это порты, у них нет «слова»). Память - однопортовая. Доступ - через **кеш**, на промах +9 тактов.
+Фон Нейман: единое 32-битное адресное пространство, **байтовая адресация**. Машинное слово = 32 бита = 4 байта. Адреса инструкций и данных кратны 4 (обычная инструкция занимает 4 байта, `LIT` - 8 байт). MMIO-порты доступны по байтовым адресам `0xFFFFFFF0..F4`. Адреса портов могут быть невыровненными. Память - однопортовая. Доступ - через **кеш**, на промах +9 тактов.
 
 ```text
        Адресное пространство (Neumann, байтовая адресация)
@@ -129,8 +140,27 @@ hello
 |   0xFFFFFFF0  IN_PORT   (R)  |  ← read = pop из input буфера; EOF -> EOFError
 |   0xFFFFFFF1  IN_STATUS (R)  |  ← 1 = есть данные, 0 = EOF
 |   0xFFFFFFF2  OUT_PORT  (W)  |  ← write = push в output буфер
+|   0xFFFFFFF3  DISK_ADDR (RW) |  ← выбранное байтовое смещение на диске
+|   0xFFFFFFF4  DISK_DATA (RW) |  ← одно 32-битное слово по выбранному смещению
 +------------------------------+ 0xFFFFFFFF
 ```
+
+### Диск через MMIO
+
+`DISK_ADDR` хранит байтовое смещение. При старте оно равно нулю. Запись в `DISK_DATA` сразу сохраняет одно 32-битное слово, чтение возвращает слово по тому же смещению. Для следующего слова запиши новое смещение в `DISK_ADDR`. Допустимы смещения от `0x000000` до `0x0FFFFC`, кратные четырём. Некорректное смещение приводит к ошибке симуляции при обращении к `DISK_DATA`.
+
+~~~forth
+0xFFFFFFF3 constant disk-addr
+0xFFFFFFF4 constant disk-data
+
+12 disk-addr !  \ выбрать байтовое смещение 12
+42 disk-data !  \ записать число 42 на диск
+disk-data @ .   \ вывести 42
+~~~
+
+Образ `disk.disk` на 1 МиБ создаётся при первом обращении к `DISK_DATA`. Слова хранятся в порядке big-endian, записанные данные доступны после перезапуска. `os/run.ps1` использует образ в корне проекта. При прямом запуске симулятора можно передать `--disk путь`. Путь по умолчанию отсчитывается от текущей папки.
+
+Контроллер использует существующий MMIO-маршрут через обход кеша. Схема обновлена в [CPU.drawio.xml](pics/CPU.drawio.xml).
 
 **Стеки - на чипе, отдельные SRAM:**
 

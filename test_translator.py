@@ -11,6 +11,22 @@ def _run(source: str, path: Path) -> str:
     return "".join(map(chr, output))
 
 
+def test_define_emits_numeric_literals() -> None:
+    source = "#define step -3 #define mask 0x10 : sum step mask + ; sum step +"
+    assert translate(source) == translate(": sum -3 0x10 + ; sum -3 +")
+
+
+def test_define_in_namespace(tmp_path: Path) -> None:
+    (tmp_path / "config.fth").write_text("#define limit 42", encoding="utf-8")
+    source = "#include config.fth config.limit . usenamespace config limit ."
+    assert _run(source, tmp_path / "main.fth") == "4242"
+
+
+def test_define_requires_number() -> None:
+    with pytest.raises(_TranslateError, match="#define limit"):
+        translate("#define limit nope")
+
+
 @pytest.mark.parametrize("value", ["", "hi", "  hello (world)  "])
 def test_static_string_matches_variable_initialization(value: str) -> None:
     source = f'static_string greeting "{value}" greeting @'

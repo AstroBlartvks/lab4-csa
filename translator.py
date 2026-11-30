@@ -17,7 +17,7 @@ from isa import Instruction, Opcode, to_bytes, to_hex
 _MMIO_OUT = 0xFFFFFFF2
 _MMIO_IN = 0xFFFFFFF0
 _OPERAND_TOKS = frozenset({":", "variable", "constant", "'", "[char]"})
-_DIRECTIVE_OPERANDS = {"#include": 1, "usenamespace": 1, "static_string": 2}
+_DIRECTIVE_OPERANDS = {"#include": 1, "usenamespace": 1, "static_string": 2, "#define": 2}
 
 
 class _TranslateError(Exception):
@@ -150,6 +150,17 @@ def _expand_static_string(tokens: Iterator[str]) -> tuple[str, ...]:
     return "variable", name, f'S" {literal[1:]}', name, "!"
 
 
+def _expand_define(tokens: Iterator[str]) -> tuple[str, ...]:
+    name = _read_operand(tokens, "#define")
+    value = _read_operand(tokens, f"#define {name}")
+    try:
+        int(value, 0)
+    except ValueError as exc:
+        message = f"#define {name}: ожидалось число, получено {value!r}"
+        raise _TranslateError(message) from exc
+    return value, "constant", name
+
+
 def _include_tokens(
     path: Path,
     included: dict[str, Path],
@@ -210,6 +221,9 @@ def _scoped_tokens(  # noqa: C901
                 message = "static_string допускается только вне определения слова"
                 raise _TranslateError(message)
             yield from ((expanded, scope) for expanded in _expand_static_string(tokens))
+            continue
+        if tok == "#define":
+            yield from ((expanded, scope) for expanded in _expand_define(tokens))
             continue
 
         yield tok, scope

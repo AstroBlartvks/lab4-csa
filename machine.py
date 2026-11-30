@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
-from cache import Cache, CacheStats, MainMemory
+from cache import Cache, CacheStats, MainDisk, MainMemory
 from isa import Instruction, Opcode, from_bytes, to_bytes
 from microcode import (
     MPC_OF_OPCODE,
@@ -51,6 +51,8 @@ log = logging.getLogger(__name__)
 MMIO_IN_PORT = 0xFFFFFFF0
 MMIO_IN_STATUS = 0xFFFFFFF1
 MMIO_OUT_PORT = 0xFFFFFFF2
+MMIO_DISK_ADDR = 0xFFFFFFF3
+MMIO_DISK_DATA = 0xFFFFFFF4
 
 _MEM_SIZE = 65536
 _DS_SIZE = 256
@@ -76,6 +78,8 @@ class MMIOController:
       0xFFFFFFF0  IN_PORT   - чтение следующего токена из input-буфера
       0xFFFFFFF1  IN_STATUS - 1 если есть данные, 0 если EOF
       0xFFFFFFF2  OUT_PORT  - запись токена в output-буфер
+      0xFFFFFFF3  DISK_ADDR - выбранное байтовое смещение
+      0xFFFFFFF4  DISK_DATA - чтение и запись слова по этому смещению
     """
 
     def __init__(
@@ -84,10 +88,14 @@ class MMIOController:
         *,
         input_stream: TextIO | None = None,
         output_stream: TextIO | None = None,
+        disk_path: Path = Path("disk.disk"),
     ) -> None:
         self._input = list(input_tokens)
         self._input_stream = input_stream
         self._output_stream = output_stream
+        self._disk_path = disk_path
+        self._disk_address = 0
+        self._disk: MainDisk | None = None
         self.output: list[int] = []
 
     def read(self, addr: int) -> int:
@@ -100,7 +108,16 @@ class MMIOController:
         if addr == MMIO_IN_STATUS:
             self._fill_input()
             return 1 if self._input else 0
+        if addr == MMIO_DISK_ADDR:
+            return self._disk_address
+        if addr == MMIO_DISK_DATA:
+            return self._disk_device().read(self._disk_address)
         return 0
+
+    def _disk_device(self) -> MainDisk:
+        if self._disk is None:
+            self._disk = MainDisk(self._disk_path)
+        return self._disk
 
     def _fill_input(self) -> None:
         if self._input or self._input_stream is None:
@@ -119,6 +136,10 @@ class MMIOController:
                 self._output_stream.write(chr(val))
                 self._output_stream.flush()
             log.debug("output: %d (0x%02X)", val, val & 0xFF)
+        elif addr == MMIO_DISK_ADDR:
+            self._disk_address = val & 0xFFFFFFFF
+        elif addr == MMIO_DISK_DATA:
+            self._disk_device().write(self._disk_address, val)
 
     def is_eof(self) -> bool:
         """True если входной буфер исчерпан."""
@@ -380,6 +401,7 @@ def simulation(
     input_stream: TextIO | None = None,
     output_stream: TextIO | None = None,
     dump_path: Path | None = None,
+    disk_path: Path = Path("disk.disk"),
 ) -> tuple[list[int], int, CacheStats]:
     """Запустить симуляцию. Вернуть (output, ticks, cache_stats).
 
@@ -393,7 +415,7 @@ def simulation(
     True
     """
     ram = MainMemory(_MEM_SIZE)
-    mmio = MMIOController(input_tokens, input_stream=input_stream, output_stream=output_stream)
+    mmio = MMIOController(input_tokens, input_stream=input_stream, output_stream=output_stream, disk_path=disk_path)
     cache = Cache(ram, mmio=mmio)
     dp = DataPath(cache)
     cu = ControlUnit(dp, cache)
@@ -462,6 +484,7 @@ def main() -> None:
     parser.add_argument("--log", action="store_true", help="send the execution trace to stderr")
     parser.add_argument("--log-file", type=Path, help="write the execution trace to a file")
     parser.add_argument("--dump", type=Path, help="write the final memory dump to a file")
+    parser.add_argument("--disk", type=Path, default=Path("disk.disk"), help="path to the 1 MiB disk image")
     args = parser.parse_args()
 
     if args.log or args.log_file is not None:
@@ -481,6 +504,7 @@ def main() -> None:
         input_stream=sys.stdin if args.interactive else None,
         output_stream=sys.stdout if args.interactive else None,
         dump_path=args.dump,
+        disk_path=args.disk,
     )
     if not args.interactive:
         print("".join(chr(v) for v in output))
