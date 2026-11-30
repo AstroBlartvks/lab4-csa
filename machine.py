@@ -133,8 +133,14 @@ class MMIOController:
         if addr == MMIO_OUT_PORT:
             self.output.append(val)
             if self._output_stream is not None:
-                self._output_stream.write(chr(val))
-                self._output_stream.flush()
+                try:
+                    self._output_stream.write(chr(val))
+                    self._output_stream.flush()
+                except Exception:
+                    self._output_stream.write(str(hex(val)))
+                    self._output_stream.flush()
+                    log.warning("Failed to write to output stream, wrote hex instead")
+
             log.debug("output: %d (0x%02X)", val, val & 0xFF)
         elif addr == MMIO_DISK_ADDR:
             self._disk_address = val & 0xFFFFFFFF
@@ -450,7 +456,11 @@ def simulation(
 
     if dump_path is not None:
         dump_path.write_text(
-            "".join(f"{index * 4:08X}: {word & 0xFFFFFFFF:08X}\n" for index, word in enumerate(cache.snapshot())),
+            "".join(
+                f"{index * 4:08X}: {word & 0xFFFFFFFF:08X}  "
+                f"|{''.join(chr(b) if 32 <= b < 127 else '.' for b in (word & 0xFFFFFFFF).to_bytes(4, 'big'))}|\n"
+                for index, word in enumerate(cache.snapshot())
+            ),
             encoding="ascii",
         )
 
@@ -505,6 +515,7 @@ def main() -> None:
         output_stream=sys.stdout if args.interactive else None,
         dump_path=args.dump,
         disk_path=args.disk,
+        limit=1_000_000_000,
     )
     if not args.interactive:
         print("".join(chr(v) for v in output))

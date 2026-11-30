@@ -3,6 +3,8 @@
 #define disk-addr 0xFFFFFFF3
 #define disk-data 0xFFFFFFF4
 
+variable current_inode
+
 : init 
 
     0 disk-addr !
@@ -20,6 +22,6 @@
     8 disk-addr !
     disk-data @ ." Inode корня: " . cr
 
-
+    1 current_inode !
     0
 ;

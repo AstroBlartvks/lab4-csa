@@ -2,6 +2,7 @@
 #include "io.fth"
 #include "utils.fth"
 #include "mkfs.fth"
+#include "pgmem.fth"
 
 #include "calc.fth"
 #include "help.fth"
@@ -19,10 +20,13 @@ utils._init_p10
 1 system_work !
 drop
 
+\\file system
 mkfs.init
 1 = if 0 system_work ! then
 drop
 
+\\page memory
+pgmem.init
 
 \\ os start
 begin

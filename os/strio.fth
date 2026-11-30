@@ -27,3 +27,7 @@ variable str_addr2
   then
   0
 ;
+
+: create_string ( addr -- )
+
+;
