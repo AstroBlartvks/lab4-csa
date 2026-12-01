@@ -1,11 +1,12 @@
 """Транслятор Forth -> бинарный машинный код стековой машины.
 
 Этапы: tokenize -> _compile_tokens -> layout -> emit.
-CLI: translator.py <source.fth> <target.bin> [--debug]
+CLI: translator.py <source.fth> <target.bin> [--debug] [--symbols]
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from collections import ChainMap
 from collections.abc import Container, Iterator
@@ -620,10 +621,10 @@ def _compile_tokens(  # noqa: C901
     addr_print_num: int,
     word_code_base: int,
     data_base: int,
-) -> tuple[list[Instruction], list[Instruction], list[int]]:
+) -> tuple[list[Instruction], list[Instruction], list[int], dict[_Symbol, int]]:
     """Однопроходный компилятор Forth.
 
-    Возвращает (word_code, main_code, data_section).
+    Возвращает (word_code, main_code, data_section, word_dict).
     Адреса JMP/JZ/CALL внутри main_code хранятся как индексы в main_code;
     layout() скорректирует их, добавив main_base.
     """
@@ -696,7 +697,7 @@ def _compile_tokens(  # noqa: C901
 
         raise _TranslateError(tok)
 
-    return word_code, main_code, data_section
+    return word_code, main_code, data_section, word_dict
 
 
 def _patch_cf(code: list[Instruction], base: int) -> None:
@@ -724,7 +725,9 @@ def _layout(
     return jmp + runtime + word_code + main_code + data
 
 
-def translate(source: str, *, source_path: str | Path | None = None) -> list[Instruction]:
+def translate(
+    source: str, *, source_path: str | Path | None = None, symbols: dict[int, str] | None = None
+) -> list[Instruction]:
     """Транслировать Forth-исходник в список инструкций.
 
     source_path задаёт путь к исходнику для разрешения относительных #include.
@@ -749,25 +752,29 @@ def translate(source: str, *, source_path: str | Path | None = None) -> list[Ins
     rt_wlen = _wlen(runtime)
     word_code_base = _BYTES_PER_WORD + rt_wlen  # после ведущего JMP
 
-    wc1, mc1, _ = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, 0)
+    wc1, mc1, _, _ = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, 0)
     mc1_halt_extra = 0 if mc1 and mc1[-1].get("opcode") == Opcode.HALT else _BYTES_PER_WORD
     data_base = _BYTES_PER_WORD + rt_wlen + _wlen(wc1) + _wlen(mc1) + mc1_halt_extra
 
-    wc, mc, ds = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, data_base)
+    wc, mc, ds, words = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, data_base)
+    if symbols is not None:
+        symbols.update({addr_cstr: "print_cstr", addr_num: "print_num"})
+        symbols.update({address: ".".join(filter(None, name)) for name, address in words.items()})
     return _layout(runtime, wc, mc, ds)
 
 
 def main() -> None:
     """Запуск транслятора из командной строки.
 
-    Использование: translator.py <source.fth> <target.bin> [--debug]
+    Использование: translator.py <source.fth> <target.bin> [--debug] [--symbols]
     """
     args = sys.argv[1:]
     debug = "--debug" in args
-    args = [a for a in args if a != "--debug"]
+    write_symbols = "--symbols" in args
+    args = [a for a in args if a not in {"--debug", "--symbols"}]
 
     if len(args) < 2:
-        print("Usage: translator.py <source.fth> <target.bin> [--debug]", file=sys.stderr)
+        print("Usage: translator.py <source.fth> <target.bin> [--debug] [--symbols]", file=sys.stderr)
         sys.exit(1)
 
     src_path, bin_path = args[0], args[1]
@@ -775,14 +782,18 @@ def main() -> None:
     with open(src_path, encoding="utf-8") as f:
         source = f.read()
 
+    symbols: dict[int, str] | None = {} if write_symbols else None
     try:
-        code = translate(source, source_path=src_path)
+        code = translate(source, source_path=src_path, symbols=symbols)
     except _TranslateError as exc:
         sys.exit(f"{src_path}: {exc}")
     binary = to_bytes(code)
 
     with open(bin_path, "wb") as f:
         f.write(binary)
+
+    if symbols is not None:
+        Path(f"{bin_path}.symbols.json").write_text(json.dumps(symbols, ensure_ascii=False), encoding="utf-8")
 
     if debug:
         hex_path = bin_path + ".hex"

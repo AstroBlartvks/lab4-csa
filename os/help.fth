@@ -1,5 +1,6 @@
 #include "io.fth"
 
+\\print(" ".join("0x" + "".join(f"{b:02X}" for b in a.encode("utf-8"))[i:i+8] for i in range(0, len(a.encode("utf-8"))*2, 8)))
 \\static_string intro "Forth OS. Вот справка:"
 #define intro_1 0x466F7274 
 #define intro_2 0x68204F53 
@@ -19,7 +20,7 @@ static_string cmd_quit "quit - выйти"
     intro_1 io.print_packed intro_2 io.print_packed intro_3 io.print_packed 
     intro_4 io.print_packed intro_5 io.print_packed intro_6 io.print_packed 
     intro_7 io.print_packed intro_8 io.print_packed intro_9 io.print_packed cr
-    
+
     cmd_help @ io.print_string cr
     cmd_calc @ io.print_string cr
     cmd_quit @ io.print_string cr

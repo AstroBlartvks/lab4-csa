@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import struct
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import TextIO
 
 from cache import Cache, CacheStats, MainDisk, MainMemory
-from isa import Instruction, Opcode, from_bytes, to_bytes
+from isa import MNEMONICS, Instruction, Opcode, from_bytes, to_bytes
 from microcode import (
     MPC_OF_OPCODE,
     MPROGRAM,
@@ -98,10 +99,12 @@ class MMIOController:
         input_stream: TextIO | None = None,
         output_stream: TextIO | None = None,
         disk_path: Path = Path("disk.disk"),
+        trace_output: bool = True,
     ) -> None:
         self._input = list(input_tokens)
         self._input_stream = input_stream
         self._output_stream = output_stream
+        self._trace_output = trace_output
         self._disk_path = disk_path
         self._disk_address = 0
         self._disk: MainDisk | None = None
@@ -150,7 +153,8 @@ class MMIOController:
                     self._output_stream.flush()
                     log.warning("Failed to write to output stream, wrote hex instead")
 
-            log.debug("output: %d (0x%02X)", val, val & 0xFF)
+            if self._trace_output:
+                log.debug("output: %d (0x%02X)", val, val & 0xFF)
         elif addr == MMIO_DISK_ADDR:
             self._disk_address = val & 0xFFFFFFFF
         elif addr == MMIO_DISK_DATA:
@@ -195,6 +199,8 @@ class DataPath:
 
         self._ds: list[int] = [0] * _DS_SIZE
         self._rs: list[int] = [0] * _RS_SIZE
+        self._dstack_depth = 0
+        self._rstack_depth = 0
 
     @property
     def flag_z(self) -> bool:
@@ -272,25 +278,39 @@ class DataPath:
         elif sel == TorsSel.FromTos:
             self.tors = self.tos
 
+    def data_stack(self) -> list[int]:
+        """Return the data stack from top to bottom."""
+        stack = [self.tos, self.nos][: self._dstack_depth]
+        stack.extend(self._ds[(self.dsp - 1 - i) % _DS_SIZE] for i in range(self._dstack_depth - 2))
+        return stack
+
+    def return_stack(self) -> list[int]:
+        """Return the return stack from top to bottom."""
+        return [self._rs[(self.rsp - 1 - i) % _RS_SIZE] for i in range(self._rstack_depth)]
+
     def dstack_push(self) -> None:
         """DS_SRAM[DSP] <- NOS; DSP++; NOS <- TOS."""
         self._ds[self.dsp] = self.nos
         self.dsp = (self.dsp + 1) & 0xFF
+        self._dstack_depth = min(self._dstack_depth + 1, _DS_SIZE + 2)
         self.nos = self.tos
 
     def dstack_pop(self) -> None:
         """DSP--; NOS <- DS_SRAM[DSP]."""
         self.dsp = (self.dsp - 1) & 0xFF
+        self._dstack_depth = max(self._dstack_depth - 1, 0)
         self.nos = self._ds[self.dsp]
 
     def rstack_push(self) -> None:
         """RS_SRAM[RSP] <- TORS; RSP++."""
         self._rs[self.rsp] = self.tors
         self.rsp = (self.rsp + 1) & 0xFF
+        self._rstack_depth = min(self._rstack_depth + 1, _RS_SIZE)
 
     def rstack_pop(self) -> None:
         """RSP <- RSP-1; TORS <- RS_SRAM[RSP-1]."""
         self.rsp = (self.rsp - 1) & 0xFF
+        self._rstack_depth = max(self._rstack_depth - 1, 0)
         self.tors = self._rs[(self.rsp - 1) & 0xFF]
 
     def alu_op(self, op: AluOpSel) -> None:
@@ -408,6 +428,71 @@ class ControlUnit:
             self.mpc = MPC_OF_OPCODE[opcode]
 
 
+class _InstructionTrace:
+    def __init__(self, dp: DataPath, cu: ControlUnit, symbols: dict[int, str]) -> None:
+        self._dp = dp
+        self._cu = cu
+        self._symbols = symbols
+        self._start_tick = 0
+        self._start_pc = 0
+        self._input_line: list[str] = []
+        self._command_width = max(
+            28, max((len(f"EXECUTE {name} ({addr})") for addr, name in symbols.items()), default=0)
+        )
+        log.debug(
+            "%8s | %6s | %5s | %-*s | %-31s | %s",
+            "TICK",
+            "PC",
+            "TICKS",
+            self._command_width,
+            "COMMAND",
+            "DStack (top first)",
+            "RStack (top first)",
+        )
+
+    def tick(self, ticks: int) -> bool:
+        if self._cu.mpc == 0:
+            self._start_tick = ticks
+            self._start_pc = self._dp.pc
+
+        running = self._cu.tick()
+        if not running or self._cu.mpc == 0:
+            opcode = Opcode(self._dp.ir >> 24)
+            log.debug(
+                "%8d | %6d | %5d | %-*s | DStack %-24s | RStack %s",
+                self._start_tick,
+                self._start_pc,
+                ticks - self._start_tick + 1,
+                self._command_width,
+                self._command(opcode),
+                self._dp.data_stack(),
+                self._dp.return_stack(),
+            )
+            if opcode == Opcode.LOAD and (self._dp.mar & 0xFFFFFFFF) == MMIO_IN_PORT:
+                self._log_input(self._dp.tos)
+        return running
+
+    def _command(self, opcode: Opcode) -> str:
+        mnemonic = MNEMONICS[opcode]
+        if opcode == Opcode.LIT:
+            return f"{mnemonic} {self._dp.tos}"
+        if opcode in (Opcode.CALL, Opcode.JMP, Opcode.JZ):
+            target = self._dp.ir_operand
+        elif opcode in (Opcode.EXECUTE, Opcode.RET):
+            target = self._dp.pc
+        else:
+            return mnemonic
+        word = self._symbols.get(target)
+        return f"{mnemonic} {word} ({target})" if word else f"{mnemonic} {target}"
+
+    def _log_input(self, value: int) -> None:
+        if value == 10:
+            log.debug("INPUT  %r", "".join(self._input_line).removesuffix("\r"))
+            self._input_line.clear()
+        else:
+            self._input_line.append(chr(value) if 0 <= value <= 0x10FFFF else "\ufffd")
+
+
 def simulation(
     code: list[Instruction],
     input_tokens: list[int],
@@ -417,6 +502,8 @@ def simulation(
     output_stream: TextIO | None = None,
     dump_path: Path | None = None,
     disk_path: Path = Path("disk.disk"),
+    instruction_trace: bool = False,
+    symbols: dict[int, str] | None = None,
 ) -> tuple[list[int], int, CacheStats]:
     """Запустить симуляцию. Вернуть (output, ticks, cache_stats).
 
@@ -430,7 +517,13 @@ def simulation(
     True
     """
     ram = MainMemory(_MEM_SIZE)
-    mmio = MMIOController(input_tokens, input_stream=input_stream, output_stream=output_stream, disk_path=disk_path)
+    mmio = MMIOController(
+        input_tokens,
+        input_stream=input_stream,
+        output_stream=output_stream,
+        disk_path=disk_path,
+        trace_output=not instruction_trace,
+    )
     cache = Cache(ram, mmio=mmio)
     dp = DataPath(cache)
     cu = ControlUnit(dp, cache)
@@ -442,20 +535,24 @@ def simulation(
 
     ticks = 0
     running = True
+    trace = _InstructionTrace(dp, cu, symbols or {}) if instruction_trace and log.isEnabledFor(logging.DEBUG) else None
     try:
         while running and ticks < limit:
-            if log.isEnabledFor(logging.DEBUG):
-                mnem = _mnemonic_of_ir(ram.read(dp.pc)) if cu.mpc == 0 else ""
-                log.debug(
-                    "TICK:%4d PC:%4d mPC:%2d TOS:%10d NOS:%10d  %s",
-                    ticks,
-                    dp.pc,
-                    cu.mpc,
-                    dp.tos,
-                    dp.nos,
-                    mnem,
-                )
-            running = cu.tick()
+            if trace is None:
+                if log.isEnabledFor(logging.DEBUG):
+                    mnem = _mnemonic_of_ir(ram.read(dp.pc)) if cu.mpc == 0 else ""
+                    log.debug(
+                        "TICK:%4d PC:%4d mPC:%2d TOS:%10d NOS:%10d  %s",
+                        ticks,
+                        dp.pc,
+                        cu.mpc,
+                        dp.tos,
+                        dp.nos,
+                        mnem,
+                    )
+                running = cu.tick()
+            else:
+                running = trace.tick(ticks)
             ticks += 1
     except EOFError:
         log.warning("Input buffer exhausted (EOF)")
@@ -473,7 +570,10 @@ def simulation(
             encoding="ascii",
         )
 
-    log.info("output: %r", mmio.output)
+    log.info(
+        "output chars: %d" if instruction_trace else "output: %r",
+        len(mmio.output) if instruction_trace else mmio.output,
+    )
     log.info("ticks: %d", ticks)
     log.info(
         "cache: hits=%d misses=%d writebacks=%d",
@@ -485,8 +585,6 @@ def simulation(
 
 
 def _mnemonic_of_ir(ir: int) -> str:
-    from isa import MNEMONICS
-
     try:
         return MNEMONICS[Opcode(ir >> 24)]
     except (ValueError, KeyError):
@@ -502,19 +600,32 @@ def main() -> None:
     input_mode.add_argument("--interactive", action="store_true", help="read and write directly in the terminal")
     parser.add_argument("--log", action="store_true", help="send the execution trace to stderr")
     parser.add_argument("--log-file", type=Path, help="write the execution trace to a file")
+    parser.add_argument(
+        "--trace-instructions", action="store_true", help="log instructions instead of individual ticks"
+    )
+    parser.add_argument("--symbols", type=Path, help="Forth word addresses exported by the translator")
     parser.add_argument("--dump", type=Path, help="write the final memory dump to a file")
     parser.add_argument("--disk", type=Path, default=Path("disk.disk"), help="path to the 1 MiB disk image")
     args = parser.parse_args()
 
     if args.log or args.log_file is not None:
         logging.basicConfig(
-            level=logging.DEBUG,
-            format="%(levelname)-7s %(module)s:%(funcName)-13s %(message)s",
+            level=logging.INFO if args.trace_instructions else logging.DEBUG,
+            format="%(message)s"
+            if args.trace_instructions
+            else "%(levelname)-7s %(module)s:%(funcName)-13s %(message)s",
             filename=args.log_file,
             filemode="w",
             encoding="utf-8",
         )
 
+    if args.trace_instructions:
+        log.setLevel(logging.DEBUG)
+    symbols = (
+        {int(addr): name for addr, name in json.loads(args.symbols.read_text(encoding="utf-8")).items()}
+        if args.symbols
+        else None
+    )
     code = from_bytes(args.program.read_bytes())
     input_tokens = list(map(ord, args.input_file.read_text(encoding="utf-8"))) if args.input_file is not None else []
     output, ticks, stats = simulation(
@@ -524,6 +635,8 @@ def main() -> None:
         output_stream=sys.stdout if args.interactive else None,
         dump_path=args.dump,
         disk_path=args.disk,
+        instruction_trace=args.trace_instructions,
+        symbols=symbols,
         limit=1_000_000_000,
     )
     if not args.interactive:
