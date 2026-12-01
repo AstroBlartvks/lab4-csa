@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from machine import simulation
+from isa import Instruction, Opcode, to_bytes, to_hex
+from machine import MMIO_OUT_PORT, simulation
 from translator import _TranslateError, translate
 
 
@@ -85,3 +86,53 @@ def test_include_cycle_is_reported(tmp_path: Path) -> None:
 
     with pytest.raises(_TranslateError, match=r"main\.fth -> test\.fth -> main\.fth"):
         translate("#include test.fth", source_path=tmp_path / "main.fth")
+
+
+@pytest.mark.parametrize("origin", [0x2000, 0x6000])
+def test_org_runs_from_declared_address_and_returns(origin: int) -> None:
+    source = """
+    variable count
+    static_string tag "X"
+    : print-tag tag @ @ emit ;
+    : action
+      begin count @ dup 0 > while
+        . count @ 1 - count !
+      repeat drop
+    ;
+    2 count !
+    ' print-tag execute
+    action
+    count @ if ." bad" else ." ok" then
+    exit
+    """
+    symbols: dict[int, str] = {}
+    code = translate(f"( load address ) org {origin:#x}\n{source}", symbols=symbols)
+    unbased = translate(source)
+    assert code == translate(source, origin=origin)
+    assert len(to_bytes(code)) == len(to_bytes(unbased))
+    assert code[0]["operand"] == origin + unbased[0]["operand"]
+    assert symbols[origin + 4] == "print_cstr"
+    assert to_hex(code, origin=origin).startswith(f"{origin}  -")
+
+    boot: list[Instruction] = [
+        {"opcode": Opcode.LIT, "operand": origin},
+        {"opcode": Opcode.EXECUTE},
+        {"opcode": Opcode.LIT, "operand": ord("!")},
+        {"opcode": Opcode.LIT, "operand": MMIO_OUT_PORT},
+        {"opcode": Opcode.STORE},
+        {"opcode": Opcode.HALT},
+    ]
+    padding: list[Instruction] = [{"opcode": Opcode.NOP}] * ((origin - len(to_bytes(boot))) // 4)
+    output, _, _ = simulation(boot + padding + code, [])
+    assert "".join(map(chr, output)) == "X21ok!"
+
+
+@pytest.mark.parametrize("origin", [-4, 3, 0xFFFFFC, 0x1000000])
+def test_org_rejects_addresses_that_cannot_encode_the_image(origin: int) -> None:
+    with pytest.raises(_TranslateError, match="org:"):
+        translate("42 .", origin=origin)
+
+
+def test_org_rejects_conflicting_addresses() -> None:
+    with pytest.raises(_TranslateError, match="--org"):
+        translate("org 0x2000 42 .", origin=0x4000)

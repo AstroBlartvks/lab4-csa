@@ -1,11 +1,12 @@
 """Транслятор Forth -> бинарный машинный код стековой машины.
 
 Этапы: tokenize -> _compile_tokens -> layout -> emit.
-CLI: translator.py <source.fth> <target.bin> [--debug] [--symbols]
+CLI: translator.py <source.fth> <target.bin> [--org ADDRESS] [--debug] [--symbols]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from collections import ChainMap
@@ -188,17 +189,16 @@ def _include_tokens(
         raise _TranslateError(message) from exc
 
     included[namespace] = path
-    yield from _scoped_tokens(source, path, _Scope(namespace), included, (*stack, path))
+    yield from _scoped_tokens(iter(tokenize(source)), path, _Scope(namespace), included, (*stack, path))
 
 
 def _scoped_tokens(  # noqa: C901
-    source: str,
+    tokens: Iterator[str],
     path: Path | None,
     scope: _Scope,
     included: dict[str, Path],
     stack: tuple[Path, ...],
 ) -> Iterator[tuple[str, _Scope]]:
-    tokens = iter(tokenize(source))
     directory = path.parent if path is not None else Path.cwd()
     in_def = False
     for tok in tokens:
@@ -247,6 +247,7 @@ def _op(code: list[Instruction], op: Opcode, operand: int = 0) -> None:
 
 
 _BYTES_PER_WORD = 4
+_ADDRESS_LIMIT = 1 << 24  # Адрес в JMP, JZ и CALL занимает 24 бита.
 
 
 def _wlen(code: list[Instruction]) -> int:
@@ -713,8 +714,8 @@ def _layout(
     word_code: list[Instruction],
     main_code: list[Instruction],
     data_section: list[int],
+    word_base: int,
 ) -> list[Instruction]:
-    word_base = _BYTES_PER_WORD + _wlen(runtime)
     main_base = word_base + _wlen(word_code)
     _patch_cf(word_code, word_base)
     _patch_cf(main_code, main_base)
@@ -725,12 +726,39 @@ def _layout(
     return jmp + runtime + word_code + main_code + data
 
 
+def _resolve_origin(tokens: list[str], origin: int | None) -> tuple[list[str], int]:
+    if tokens and tokens[0].lower() == "org":
+        operand = _read_operand(iter(tokens[1:]), "org")
+        try:
+            source_origin = int(operand, 0)
+        except ValueError as exc:
+            message = f"org: ожидался байтовый адрес, получено {operand!r}"
+            raise _TranslateError(message) from exc
+        if origin is not None and origin != source_origin:
+            message = "org: исходник и --org задают разные адреса"
+            raise _TranslateError(message)
+        origin = source_origin
+        tokens = tokens[2:]
+
+    if origin is None:
+        origin = 0
+    if not 0 <= origin < _ADDRESS_LIMIT or origin % _BYTES_PER_WORD:
+        message = "org: нужен 24-битный адрес, кратный 4"
+        raise _TranslateError(message)
+    return tokens, origin
+
+
 def translate(
-    source: str, *, source_path: str | Path | None = None, symbols: dict[int, str] | None = None
+    source: str,
+    *,
+    source_path: str | Path | None = None,
+    symbols: dict[int, str] | None = None,
+    origin: int | None = None,
 ) -> list[Instruction]:
     """Транслировать Forth-исходник в список инструкций.
 
     source_path задаёт путь к исходнику для разрешения относительных #include.
+    origin или начальная директива org задаёт байтовый адрес загрузки.
 
     >>> instrs = translate("2 3 +")
     >>> from isa import Opcode
@@ -742,49 +770,61 @@ def translate(
     >>> Opcode.MUL in [i["opcode"] for i in instrs2]
     True
     """
+    code, _ = _compile_source(source, source_path, symbols, origin)
+    return code
+
+
+def _compile_source(
+    source: str,
+    source_path: str | Path | None,
+    symbols: dict[int, str] | None,
+    origin: int | None,
+) -> tuple[list[Instruction], int]:
+    source_tokens, origin = _resolve_origin(tokenize(source), origin)
     path = Path(source_path).resolve() if source_path is not None else None
     stack = (path,) if path is not None else ()
-    tokens = list(_scoped_tokens(source, path, _Scope(), {}, stack))
+    tokens = list(_scoped_tokens(iter(source_tokens), path, _Scope(), {}, stack))
 
-    rt_cstr, addr_cstr = _build_print_cstr(_BYTES_PER_WORD)
-    rt_num, addr_num = _build_print_num(_BYTES_PER_WORD + _wlen(rt_cstr))
+    runtime_base = origin + _BYTES_PER_WORD  # после ведущего JMP
+    rt_cstr, addr_cstr = _build_print_cstr(runtime_base)
+    rt_num, addr_num = _build_print_num(runtime_base + _wlen(rt_cstr))
     runtime = rt_cstr + rt_num
-    rt_wlen = _wlen(runtime)
-    word_code_base = _BYTES_PER_WORD + rt_wlen  # после ведущего JMP
+    word_code_base = runtime_base + _wlen(runtime)
 
     wc1, mc1, _, _ = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, 0)
     mc1_halt_extra = 0 if mc1 and mc1[-1].get("opcode") == Opcode.HALT else _BYTES_PER_WORD
-    data_base = _BYTES_PER_WORD + rt_wlen + _wlen(wc1) + _wlen(mc1) + mc1_halt_extra
+    data_base = word_code_base + _wlen(wc1) + _wlen(mc1) + mc1_halt_extra
 
     wc, mc, ds, words = _compile_tokens(tokens, addr_cstr, addr_num, word_code_base, data_base)
+    if data_base + _BYTES_PER_WORD * len(ds) > _ADDRESS_LIMIT:
+        message = "org: программа выходит за пределы 24-битного адресного пространства"
+        raise _TranslateError(message)
     if symbols is not None:
         symbols.update({addr_cstr: "print_cstr", addr_num: "print_num"})
         symbols.update({address: ".".join(filter(None, name)) for name, address in words.items()})
-    return _layout(runtime, wc, mc, ds)
+    return _layout(runtime, wc, mc, ds, word_code_base), origin
 
 
 def main() -> None:
     """Запуск транслятора из командной строки.
 
-    Использование: translator.py <source.fth> <target.bin> [--debug] [--symbols]
+    Использование: translator.py <source.fth> <target.bin> [--org ADDRESS] [--debug] [--symbols]
     """
-    args = sys.argv[1:]
-    debug = "--debug" in args
-    write_symbols = "--symbols" in args
-    args = [a for a in args if a not in {"--debug", "--symbols"}]
-
-    if len(args) < 2:
-        print("Usage: translator.py <source.fth> <target.bin> [--debug] [--symbols]", file=sys.stderr)
-        sys.exit(1)
-
-    src_path, bin_path = args[0], args[1]
+    parser = argparse.ArgumentParser(description="Compile Forth for the stack machine.")
+    parser.add_argument("source", help="Forth source file")
+    parser.add_argument("binary", help="output binary")
+    parser.add_argument("--org", "--origin", type=lambda value: int(value, 0), help="byte address of the image")
+    parser.add_argument("--debug", action="store_true", help="write the hexadecimal disassembly")
+    parser.add_argument("--symbols", action="store_true", help="export word addresses")
+    args = parser.parse_args()
+    src_path, bin_path = args.source, args.binary
 
     with open(src_path, encoding="utf-8") as f:
         source = f.read()
 
-    symbols: dict[int, str] | None = {} if write_symbols else None
+    symbols: dict[int, str] | None = {} if args.symbols else None
     try:
-        code = translate(source, source_path=src_path, symbols=symbols)
+        code, origin = _compile_source(source, src_path, symbols, args.org)
     except _TranslateError as exc:
         sys.exit(f"{src_path}: {exc}")
     binary = to_bytes(code)
@@ -795,10 +835,10 @@ def main() -> None:
     if symbols is not None:
         Path(f"{bin_path}.symbols.json").write_text(json.dumps(symbols, ensure_ascii=False), encoding="utf-8")
 
-    if debug:
+    if args.debug:
         hex_path = bin_path + ".hex"
         with open(hex_path, "w", encoding="utf-8") as f:
-            f.write(to_hex(code))
+            f.write(to_hex(code, origin=origin))
         print(f"Wrote {hex_path}")
 
     loc = len([ln for ln in source.splitlines() if ln.strip()])

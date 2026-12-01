@@ -192,11 +192,11 @@ def from_bytes(binary: bytes) -> list[Instruction]:
     return result
 
 
-def to_hex(code: list[Instruction]) -> str:
+def to_hex(code: list[Instruction], *, origin: int = 0) -> str:
     """Текстовый дамп кода в формате «<addr> - <HEXCODE> - <mnemonic>».
 
-    Адресация байтовая: каждое 32-битное слово занимает 4 байта, поэтому
-    адреса идут 0, 4, 8, ... (LIT охватывает два слова = 8 байт).
+    Адресация байтовая: каждое 32-битное слово занимает 4 байта.
+    Адреса отсчитываются от origin (LIT охватывает два слова = 8 байт).
 
     >>> lines = to_hex([{"opcode": Opcode.JMP, "operand": 20}, {"opcode": Opcode.LIT, "operand": 42}, {"opcode": Opcode.HALT, "operand": 0}])
     >>> lines.split("\\n")[0]
@@ -213,7 +213,7 @@ def to_hex(code: list[Instruction]) -> str:
     words = list(struct.unpack(f">{n}I", binary))
 
     lines: list[str] = []
-    addr = 0
+    addr = origin
     i = 0
     while i < len(words):
         word = words[i]
