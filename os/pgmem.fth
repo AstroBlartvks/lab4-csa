@@ -30,7 +30,7 @@ static_string pgmem_is_free "Память уже освобождена"
     begin
         free_pg_num @ 0 >
     while
-        2 /
+        1 >>
         free_pg_num @ 1 - free_pg_num !
     repeat
     0 swap -
@@ -56,8 +56,8 @@ static_string pgmem_is_free "Память уже освобождена"
     begin 
         dup 0x80000000 and 0x80000000 =
     while
-        2 *
-        swap 2 / swap
+        1 <<
+        swap 1 >> swap
         free_pg_num @ 1 + free_pg_num !
     repeat
 

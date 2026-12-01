@@ -30,4 +30,4 @@ variable str_addr2
 
 : create_string ( addr -- )
 
-;
+; 

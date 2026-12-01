@@ -10,7 +10,9 @@
 \\ os alloc
 variable system_work
 variable user_command_ptr 63 allot
-static_string command_input ">> "
+
+#define cmd_input_please 0x3E3E2000 \\ ">> " 
+
 static_string command_quit "quit"
 static_string command_help "help"
 static_string command_calc "calc"
@@ -30,7 +32,7 @@ pgmem.init
 
 \\ os start
 begin
-    command_input @ io.print_string
+    cmd_input_please io.print_packed
     system_work @ if 0xFFFFFFF1 @ else 0 then
 while
     user_command_ptr io.read_line
@@ -42,5 +44,5 @@ while
     0= if calc.main then
 
     user_command_ptr command_help @ strio.strcmp
-    0= if help.main then
+    0= if help.main then 
 repeat
