@@ -47,6 +47,9 @@ class Opcode(IntEnum):
     AND = 0x27
     OR = 0x28
     INVERT = 0x29
+    SHL = 0x2B
+    SHR = 0x2C
+    SAR = 0x2D
 
     # Память
     LOAD = 0x30
@@ -95,6 +98,9 @@ MNEMONICS: dict[Opcode, str] = {
     Opcode.AND: "AND",
     Opcode.OR: "OR",
     Opcode.INVERT: "INVERT",
+    Opcode.SHL: "SHL",
+    Opcode.SHR: "SHR",
+    Opcode.SAR: "SAR",
     Opcode.LOAD: "LOAD",
     Opcode.STORE: "STORE",
     Opcode.JMP: "JMP",

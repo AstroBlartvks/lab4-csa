@@ -80,6 +80,9 @@ class AluOpSel(Enum):
     And = "and"
     Or = "or"
     Invert = "invert"
+    Shl = "shl"
+    Shr = "shr"
+    Sar = "sar"
 
 
 class MemOp(Enum):
@@ -286,6 +289,12 @@ MPROGRAM: list[list[Signal]] = [
     [DStackPush(), LatchTos(TosSel.FromTors), RStackPop(), LatchMpc(MpcSel.Zero)],
     # [34] R_FETCH
     [DStackPush(), LatchTos(TosSel.FromTors), LatchMpc(MpcSel.Zero)],
+    # [35] SHL
+    [AluOp(AluOpSel.Shl), LatchTos(TosSel.FromAlu), DStackPop(), LatchMpc(MpcSel.Zero)],
+    # [36] SHR
+    [AluOp(AluOpSel.Shr), LatchTos(TosSel.FromAlu), DStackPop(), LatchMpc(MpcSel.Zero)],
+    # [37] SAR
+    [AluOp(AluOpSel.Sar), LatchTos(TosSel.FromAlu), DStackPop(), LatchMpc(MpcSel.Zero)],
 ]
 
 MPC_OF_OPCODE: dict[Opcode, int] = {
@@ -317,6 +326,9 @@ MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.TO_R: 32,
     Opcode.R_FROM: 33,
     Opcode.R_FETCH: 34,
+    Opcode.SHL: 35,
+    Opcode.SHR: 36,
+    Opcode.SAR: 37,
 }
 
 
@@ -335,9 +347,9 @@ def _self_check() -> None:
     ...     return any(isinstance(s, (LatchMpc, Halt)) for s in uinstr)
     >>> all(_has_terminal(u) for u in MPROGRAM)
     True
-    >>> # Ровно 35 микроинструкций (SWAP и OVER занимают по 2).
+    >>> # Ровно 38 микроинструкций (SWAP и OVER занимают по 2).
     >>> len(MPROGRAM)
-    35
+    38
     >>> # FETCH_1 по адресу 0 начинается с LatchMar(FromPc).
     >>> MPROGRAM[0][0] == LatchMar(MarSel.FromPc)
     True

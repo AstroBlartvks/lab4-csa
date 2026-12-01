@@ -58,6 +58,12 @@ _MEM_SIZE = 65536
 _DS_SIZE = 256
 _RS_SIZE = 256
 
+
+def _shift_count(value: int) -> int:
+    """Интерпретировать счётчик как беззнаковое 32-битное слово."""
+    return min(value & 0xFFFFFFFF, 32)
+
+
 # Таблица арифметических/побитовых ALU-операций
 _ALU_OPS: dict[AluOpSel, Callable[[int, int], int]] = {
     AluOpSel.Add: lambda a, b: a + b,
@@ -67,6 +73,9 @@ _ALU_OPS: dict[AluOpSel, Callable[[int, int], int]] = {
     AluOpSel.Mod: lambda a, b: a - int(a / b) * b,
     AluOpSel.And: lambda a, b: a & b,
     AluOpSel.Or: lambda a, b: a | b,
+    AluOpSel.Shl: lambda a, b: a << _shift_count(b),
+    AluOpSel.Shr: lambda a, b: (a & 0xFFFFFFFF) >> _shift_count(b),
+    AluOpSel.Sar: lambda a, b: a >> _shift_count(b),
     AluOpSel.Invert: lambda a, b: ~b,  # унарная, a не используется
 }
 
