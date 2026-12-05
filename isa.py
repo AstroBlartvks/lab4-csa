@@ -67,6 +67,18 @@ class Opcode(IntEnum):
     R_FROM = 0x51
     R_FETCH = 0x52
 
+    # MMU и обработка исключений
+    SET_PTBR = 0x60
+    SET_PGSIZE = 0x61
+    SET_FAULT_VECTOR = 0x62
+    ENTER_USER = 0x63
+    FAULT_VA = 0x64
+    FAULT_ACCESS = 0x65
+    FAULT_CAUSE = 0x66
+    FAULT_PC = 0x67
+    TRAP_RET = 0x68
+    TRAP_ABORT = 0x69
+
 
 class Instruction(TypedDict, total=False):
     """Одна инструкция в списке машинного кода.
@@ -111,6 +123,16 @@ MNEMONICS: dict[Opcode, str] = {
     Opcode.TO_R: ">R",
     Opcode.R_FROM: "R>",
     Opcode.R_FETCH: "R@",
+    Opcode.SET_PTBR: "SET_PTBR",
+    Opcode.SET_PGSIZE: "SET_PGSIZE",
+    Opcode.SET_FAULT_VECTOR: "SET_FAULT_VECTOR",
+    Opcode.ENTER_USER: "ENTER_USER",
+    Opcode.FAULT_VA: "FAULT_VA",
+    Opcode.FAULT_ACCESS: "FAULT_ACCESS",
+    Opcode.FAULT_CAUSE: "FAULT_CAUSE",
+    Opcode.FAULT_PC: "FAULT_PC",
+    Opcode.TRAP_RET: "TRAP_RET",
+    Opcode.TRAP_ABORT: "TRAP_ABORT",
 }
 
 MNEMONIC_TO_OPCODE: dict[str, Opcode] = {mnem: op for op, mnem in MNEMONICS.items()}

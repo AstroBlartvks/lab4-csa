@@ -25,6 +25,11 @@ _OFFSET_MASK = (1 << _OFFSET_BITS) - 1
 _INDEX_MASK = (1 << _INDEX_BITS) - 1
 
 MMIO_BASE = 0xFFFFFFF0
+MMIO_IN_PORT = MMIO_BASE
+MMIO_IN_STATUS = MMIO_BASE + 1
+MMIO_OUT_PORT = MMIO_BASE + 2
+MMIO_DISK_ADDR = MMIO_BASE + 3
+MMIO_DISK_DATA = MMIO_BASE + 4
 
 
 class _Op(Enum):
@@ -59,6 +64,10 @@ class MainMemory:
 
     def __init__(self, size: int = 65536) -> None:
         self._data = [0] * size
+
+    @property
+    def size_bytes(self) -> int:
+        return len(self._data) * 4
 
     def read(self, addr: int) -> int:
         """Прочитать слово по байтовому адресу (выровнен на 4)."""
@@ -113,6 +122,10 @@ class Cache:
         self._addr: int = 0
         self._write_val: int = 0
         self._result: int = 0
+
+    @property
+    def memory_size(self) -> int:
+        return self._ram.size_bytes
 
     def request(self, addr: int, op: str, data: int = 0) -> None:
         """Запустить операцию чтения или записи.

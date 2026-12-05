@@ -90,6 +90,7 @@ class MemOp(Enum):
 
     Read = "read"
     Write = "write"
+    Fetch = "fetch"
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,18 @@ class Halt:
     """Поднять флаг остановки модели."""
 
 
+@dataclass(frozen=True)
+class SystemControl:
+    """Выполнить привилегированную команду управления MMU или контекстом."""
+
+    op: Opcode
+
+
+@dataclass(frozen=True)
+class AcceptPageFault:
+    """Войти в обработчик сохранённой ошибки доступа."""
+
+
 # Union-тип всех сигналов для аннотаций
 Signal = (
     LatchPc
@@ -202,11 +215,13 @@ Signal = (
     | MemRequest
     | LatchMpc
     | Halt
+    | SystemControl
+    | AcceptPageFault
 )
 
 MPROGRAM: list[list[Signal]] = [
     # [0] FETCH_1
-    [LatchMar(MarSel.FromPc), MemRequest(MemOp.Read), LatchPc(PcSel.Next), LatchMpc(MpcSel.Next)],
+    [LatchMar(MarSel.FromPc), MemRequest(MemOp.Fetch), LatchPc(PcSel.Next), LatchMpc(MpcSel.Next)],
     # [1] FETCH_2
     [LatchMdr(MdrSel.FromMem), LatchIr(), LatchMpc(MpcSel.Opcode)],
     # [2] NOP
@@ -214,7 +229,7 @@ MPROGRAM: list[list[Signal]] = [
     # [3] HALT
     [Halt()],
     # [4] LIT_1
-    [LatchMar(MarSel.FromPc), MemRequest(MemOp.Read), LatchPc(PcSel.Next), LatchMpc(MpcSel.Next)],
+    [LatchMar(MarSel.FromPc), MemRequest(MemOp.Fetch), LatchPc(PcSel.Next), LatchMpc(MpcSel.Next)],
     # [5] LIT_2
     [DStackPush(), LatchMdr(MdrSel.FromMem), LatchTos(TosSel.FromMdr), LatchMpc(MpcSel.Zero)],
     # [6] DUP
@@ -295,7 +310,31 @@ MPROGRAM: list[list[Signal]] = [
     [AluOp(AluOpSel.Shr), LatchTos(TosSel.FromAlu), DStackPop(), LatchMpc(MpcSel.Zero)],
     # [37] SAR
     [AluOp(AluOpSel.Sar), LatchTos(TosSel.FromAlu), DStackPop(), LatchMpc(MpcSel.Zero)],
+    # [38] SET_PTBR
+    [SystemControl(Opcode.SET_PTBR), LatchMpc(MpcSel.Zero)],
+    # [39] SET_PGSIZE
+    [SystemControl(Opcode.SET_PGSIZE), LatchMpc(MpcSel.Zero)],
+    # [40] SET_FAULT_VECTOR
+    [SystemControl(Opcode.SET_FAULT_VECTOR), LatchMpc(MpcSel.Zero)],
+    # [41] ENTER_USER
+    [SystemControl(Opcode.ENTER_USER), LatchMpc(MpcSel.Zero)],
+    # [42] FAULT_VA
+    [SystemControl(Opcode.FAULT_VA), LatchMpc(MpcSel.Zero)],
+    # [43] FAULT_ACCESS
+    [SystemControl(Opcode.FAULT_ACCESS), LatchMpc(MpcSel.Zero)],
+    # [44] FAULT_CAUSE
+    [SystemControl(Opcode.FAULT_CAUSE), LatchMpc(MpcSel.Zero)],
+    # [45] FAULT_PC
+    [SystemControl(Opcode.FAULT_PC), LatchMpc(MpcSel.Zero)],
+    # [46] TRAP_RET
+    [SystemControl(Opcode.TRAP_RET), LatchMpc(MpcSel.Zero)],
+    # [47] TRAP_ABORT
+    [SystemControl(Opcode.TRAP_ABORT), LatchMpc(MpcSel.Zero)],
+    # [48] PAGE_FAULT, выбирается сигналом MMU
+    [AcceptPageFault(), LatchMpc(MpcSel.Zero)],
 ]
+
+MPC_PAGE_FAULT = 48
 
 MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.NOP: 2,
@@ -329,6 +368,16 @@ MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.SHL: 35,
     Opcode.SHR: 36,
     Opcode.SAR: 37,
+    Opcode.SET_PTBR: 38,
+    Opcode.SET_PGSIZE: 39,
+    Opcode.SET_FAULT_VECTOR: 40,
+    Opcode.ENTER_USER: 41,
+    Opcode.FAULT_VA: 42,
+    Opcode.FAULT_ACCESS: 43,
+    Opcode.FAULT_CAUSE: 44,
+    Opcode.FAULT_PC: 45,
+    Opcode.TRAP_RET: 46,
+    Opcode.TRAP_ABORT: 47,
 }
 
 
@@ -347,9 +396,9 @@ def _self_check() -> None:
     ...     return any(isinstance(s, (LatchMpc, Halt)) for s in uinstr)
     >>> all(_has_terminal(u) for u in MPROGRAM)
     True
-    >>> # Ровно 38 микроинструкций (SWAP и OVER занимают по 2).
-    >>> len(MPROGRAM)
-    38
+    >>> # Вход в обработчик выбирается отдельно от опкодов.
+    >>> MPROGRAM[MPC_PAGE_FAULT] == [AcceptPageFault(), LatchMpc(MpcSel.Zero)]
+    True
     >>> # FETCH_1 по адресу 0 начинается с LatchMar(FromPc).
     >>> MPROGRAM[0][0] == LatchMar(MarSel.FromPc)
     True

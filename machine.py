@@ -12,14 +12,27 @@ import logging
 import struct
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from cache import Cache, CacheStats, MainDisk, MainMemory
+from cache import (
+    MMIO_DISK_ADDR,
+    MMIO_DISK_DATA,
+    MMIO_IN_PORT,
+    MMIO_IN_STATUS,
+    MMIO_OUT_PORT,
+    Cache,
+    CacheStats,
+    MainDisk,
+    MainMemory,
+)
 from isa import MNEMONICS, Instruction, Opcode, from_bytes, to_bytes
 from microcode import (
     MPC_OF_OPCODE,
+    MPC_PAGE_FAULT,
     MPROGRAM,
+    AcceptPageFault,
     AluOp,
     AluOpSel,
     DStackPop,
@@ -43,21 +56,51 @@ from microcode import (
     RStackPop,
     RStackPush,
     Signal,
+    SystemControl,
     TorsSel,
     TosSel,
 )
+from mmu import FaultCause, MemoryManagementUnit, Mode, PageFault
 
 log = logging.getLogger(__name__)
-
-MMIO_IN_PORT = 0xFFFFFFF0
-MMIO_IN_STATUS = 0xFFFFFFF1
-MMIO_OUT_PORT = 0xFFFFFFF2
-MMIO_DISK_ADDR = 0xFFFFFFF3
-MMIO_DISK_DATA = 0xFFFFFFF4
 
 _MEM_SIZE = 65536
 _DS_SIZE = 256
 _RS_SIZE = 256
+
+_MMU_WRITES = frozenset({Opcode.SET_PTBR, Opcode.SET_PGSIZE, Opcode.SET_FAULT_VECTOR})
+_FAULT_READS = frozenset({Opcode.FAULT_PC, Opcode.FAULT_VA, Opcode.FAULT_ACCESS, Opcode.FAULT_CAUSE})
+_ACCESS_CODE = {MemOp.Read: 0, MemOp.Write: 1, MemOp.Fetch: 2}
+
+
+@dataclass(slots=True)
+class _Stacks:
+    ds: list[int] = field(default_factory=lambda: [0] * _DS_SIZE)
+    rs: list[int] = field(default_factory=lambda: [0] * _RS_SIZE)
+    tos: int = 0
+    nos: int = 0
+    dsp: int = 0
+    tors: int = 0
+    rsp: int = 0
+    ddepth: int = 0
+    rdepth: int = 0
+
+
+@dataclass(frozen=True)
+class _KernelContext:
+    pc: int
+    ptbr: int
+    page_shift: int
+    stacks: _Stacks
+
+
+@dataclass(frozen=True)
+class _TrapFrame:
+    pc: int
+    fault: PageFault
+    ptbr: int
+    page_shift: int
+    stacks: _Stacks
 
 
 def _shift_count(value: int) -> int:
@@ -197,6 +240,10 @@ class DataPath:
         self.mdr: int = 0
         self._alu_result: int = 0
 
+        self.UMmode = Mode.M
+        self.PgFltH = False
+        self.mmu = MemoryManagementUnit(cache)
+
         self._ds: list[int] = [0] * _DS_SIZE
         self._rs: list[int] = [0] * _RS_SIZE
         self._dstack_depth = 0
@@ -317,13 +364,45 @@ class DataPath:
         """Вычислить ALU(NOS op TOS), результат в _alu_result."""
         self._alu_result = self._alu(op, self.nos, self.tos)
 
-    def mem_request(self, op: MemOp) -> None:
-        """Отправить запрос в кеш по адресу MAR (нормализован к unsigned)."""
+    def save_stacks(self) -> _Stacks:
+        return _Stacks(
+            self._ds,
+            self._rs,
+            self.tos,
+            self.nos,
+            self.dsp,
+            self.tors,
+            self.rsp,
+            self._dstack_depth,
+            self._rstack_depth,
+        )
+
+    def load_stacks(self, stacks: _Stacks) -> None:
+        self._ds, self._rs = stacks.ds, stacks.rs
+        self.tos, self.nos, self.dsp = stacks.tos, stacks.nos, stacks.dsp
+        self.tors, self.rsp = stacks.tors, stacks.rsp
+        self._dstack_depth, self._rstack_depth = stacks.ddepth, stacks.rdepth
+
+    def pop(self) -> int:
+        value = self.tos
+        self.latch_tos(TosSel.FromNos)
+        self.dstack_pop()
+        return value
+
+    def mem_request(self, op: MemOp) -> bool:
+        """Return False if MMU has to finish the request on later ticks."""
         addr = self.mar & 0xFFFFFFFF
-        if op == MemOp.Read:
-            self._cache.request(addr, "read")
-        else:
+        if self.UMmode == Mode.U:
+            self.mmu.begin(addr, op)
+            return False
+        self.physical_request(op, addr)
+        return True
+
+    def physical_request(self, op: MemOp, addr: int) -> None:
+        if op == MemOp.Write:
             self._cache.request(addr, "write", data=self.mdr)
+        else:
+            self._cache.request(addr, "read")
 
     def _alu(self, op: AluOpSel, a: int, b: int) -> int:
         """Вычислить ALU-операцию. Результат - знаковое 32-битное."""
@@ -341,39 +420,72 @@ class ControlUnit:
     """Микрокодированный блок управления.
 
     Один такт = одна микроинструкция из MPROGRAM[mpc].
-    Stall кеша: если cache.is_busy() - такт не продвигает mpc.
+    Текущий mPC ждёт завершения запроса MMU или кеша.
     """
 
     def __init__(self, dp: DataPath, cache: Cache) -> None:
         self._dp = dp
         self._cache = cache
         self.mpc: int = 0
-        self._halt = False
+        self._instruction_pc = 0
+        self._waiting: tuple[MemOp, list[Signal]] | None = None
+        self._pending_fault: PageFault | None = None
+        self._fault_vector: int | None = None
+        self._kernel: _KernelContext | None = None
+        self._trap: _TrapFrame | None = None
 
     def tick(self) -> bool:
-        """Исполнить один такт. Вернуть False если HALT."""
+        """Advance the CU, accepting a pending fault before any stall."""
+        if self._dp.PgFltH:
+            self.mpc = MPC_PAGE_FAULT
+            self._dp.PgFltH = False
+            return True
+        if self._waiting is not None:
+            return self._tick_mmu()
         if self._cache.is_busy():
             self._cache.tick()
             return True
-        return self._execute_uinstr()
+        if self.mpc == 0:
+            self._instruction_pc = self._dp.pc
+        return self._execute_uinstr(MPROGRAM[self.mpc])
 
-    def _execute_uinstr(self) -> bool:
-        """Исполнить одну микроинструкцию. Вернуть False если HALT."""
+    def _tick_mmu(self) -> bool:
+        assert self._waiting is not None
+        result = self._dp.mmu.tick()
+        if result is None:
+            return True
+        op, continuation = self._waiting
+        self._waiting = None
+        if isinstance(result, PageFault):
+            self._queue_fault(result)
+            return True
+        self._dp.physical_request(op, result)
+        return self._execute_uinstr(continuation)
+
+    def _execute_uinstr(self, signals: list[Signal]) -> bool:
+        """Finish a microinstruction or suspend at its memory request."""
         mpc_signal: LatchMpc | None = None
-        halt_seen = False
-
-        for sig in MPROGRAM[self.mpc]:
+        for index, sig in enumerate(signals):
             if isinstance(sig, LatchMpc):
                 mpc_signal = sig
             elif isinstance(sig, Halt):
-                halt_seen = True
+                return self._halt()
+            elif isinstance(sig, MemRequest):
+                if not self._dp.mem_request(sig.op):
+                    self._waiting = (sig.op, signals[index + 1 :])
+                    return True
             else:
                 self._apply(sig)
 
-        if halt_seen:
-            return False
-        if mpc_signal is not None:
+        if mpc_signal is not None and not self._dp.PgFltH:
             self._apply_mpc(mpc_signal)
+        return True
+
+    def _halt(self) -> bool:
+        if self._dp.UMmode == Mode.M:
+            return False
+        self._finish_user()
+        self.mpc = 0
         return True
 
     def _apply(self, sig: Signal) -> None:
@@ -393,7 +505,7 @@ class ControlUnit:
             self._apply_stack_mem(sig)
 
     def _apply_stack_mem(self, sig: Signal) -> None:
-        """LatchNos/Tors, стековые операции, AluOp, MemRequest."""
+        """LatchNos/Tors, АЛУ, системные сигналы и стековые операции."""
         dp = self._dp
         if isinstance(sig, LatchNos):
             dp.latch_nos(sig.sel)
@@ -401,8 +513,10 @@ class ControlUnit:
             dp.latch_tors(sig.sel)
         elif isinstance(sig, AluOp):
             dp.alu_op(sig.op)
-        elif isinstance(sig, MemRequest):
-            dp.mem_request(sig.op)
+        elif isinstance(sig, SystemControl):
+            self._system_control(sig.op)
+        elif isinstance(sig, AcceptPageFault):
+            self._accept_page_fault()
         else:
             self._apply_stacks(sig)
 
@@ -424,8 +538,116 @@ class ControlUnit:
         elif sig.sel == MpcSel.Next:
             self.mpc += 1
         elif sig.sel == MpcSel.Opcode:
-            opcode = Opcode(self._dp.ir >> 24)
-            self.mpc = MPC_OF_OPCODE[opcode]
+            self._dispatch_opcode()
+
+    def _dispatch_opcode(self) -> None:
+        try:
+            self.mpc = MPC_OF_OPCODE[Opcode(self._dp.ir >> 24)]
+        except ValueError:
+            if self._dp.UMmode == Mode.M:
+                raise
+            self._queue_fault(PageFault(self._instruction_pc, MemOp.Fetch, FaultCause.ILLEGAL_INSTRUCTION))
+
+    def _queue_fault(self, fault: PageFault) -> None:
+        assert self._pending_fault is None
+        self._pending_fault = fault
+        self._dp.PgFltH = True
+        log.debug(
+            "PageFault: PC=0x%08X VA=0x%08X %s %s", self._instruction_pc, fault.va, fault.access.value, fault.cause.name
+        )
+
+    def _accept_page_fault(self) -> None:
+        fault = self._pending_fault
+        assert fault is not None
+        assert self._trap is None
+        if self._fault_vector is None:
+            message = f"Unhandled page fault: {fault.cause.name}, VA={fault.va:#x}"
+            raise RuntimeError(message)
+        dp = self._dp
+        self._trap = _TrapFrame(self._instruction_pc, fault, dp.mmu.ptbr, dp.mmu.page_shift, dp.save_stacks())
+        self._pending_fault = None
+        dp.load_stacks(_Stacks())
+        dp.UMmode, dp.pc = Mode.M, self._fault_vector
+
+    def _system_control(self, op: Opcode) -> None:
+        if self._dp.UMmode == Mode.U:
+            self._queue_fault(PageFault(self._instruction_pc, MemOp.Fetch, FaultCause.PRIVILEGED))
+        elif op in _MMU_WRITES:
+            self._write_mmu_register(op)
+        elif op in _FAULT_READS:
+            self._read_fault_register(op)
+        elif op == Opcode.ENTER_USER:
+            self._enter_user()
+        elif op == Opcode.TRAP_RET:
+            self._return_from_trap()
+        else:
+            self._require_trap()
+            self._finish_user()
+
+    def _write_mmu_register(self, op: Opcode) -> None:
+        dp = self._dp
+        value = dp.tos
+        if op == Opcode.SET_PGSIZE:
+            if value not in (128, 256):
+                message = f"Invalid page size: {value}"
+                raise ValueError(message)
+            dp.mmu.page_shift = value.bit_length() - 1
+        elif op == Opcode.SET_PTBR:
+            if value < 0 or value % (1 << dp.mmu.page_shift) or value + 256 > self._cache.memory_size:
+                message = f"Invalid PTBR: {value:#x}"
+                raise ValueError(message)
+            dp.mmu.ptbr = value
+        else:
+            if not 0 <= value < self._cache.memory_size or value % 4:
+                message = f"Invalid fault vector: {value:#x}"
+                raise ValueError(message)
+            self._fault_vector = value
+        dp.pop()
+
+    def _require_trap(self) -> _TrapFrame:
+        if self._trap is None:
+            message = "Page fault handler is not active"
+            raise RuntimeError(message)
+        return self._trap
+
+    def _read_fault_register(self, op: Opcode) -> None:
+        frame = self._require_trap()
+        value = {
+            Opcode.FAULT_PC: frame.pc,
+            Opcode.FAULT_VA: frame.fault.va,
+            Opcode.FAULT_ACCESS: _ACCESS_CODE[frame.fault.access],
+            Opcode.FAULT_CAUSE: int(frame.fault.cause),
+        }[op]
+        self._dp.dstack_push()
+        self._dp.tos = (value + 0x80000000) % 0x100000000 - 0x80000000
+
+    def _enter_user(self) -> None:
+        if self._kernel is not None:
+            message = "A user context is already active"
+            raise RuntimeError(message)
+        dp = self._dp
+        entry = dp.pop() & 0xFFFFFFFF
+        self._kernel = _KernelContext(dp.pc, dp.mmu.ptbr, dp.mmu.page_shift, dp.save_stacks())
+        dp.load_stacks(_Stacks())
+        dp.pc, dp.UMmode = entry, Mode.U
+
+    def _return_from_trap(self) -> None:
+        frame = self._require_trap()
+        dp = self._dp
+        dp.mmu.ptbr, dp.mmu.page_shift = frame.ptbr, frame.page_shift
+        dp.load_stacks(frame.stacks)
+        dp.pc, dp.UMmode = frame.pc, Mode.U
+        self._trap = None
+
+    def _finish_user(self) -> None:
+        context = self._kernel
+        assert context is not None
+        dp = self._dp
+        dp.mmu.ptbr, dp.mmu.page_shift = context.ptbr, context.page_shift
+        dp.load_stacks(context.stacks)
+        dp.pc, dp.UMmode = context.pc, Mode.M
+        self._kernel = None
+        self._trap = None
 
 
 class _InstructionTrace:
@@ -455,8 +677,9 @@ class _InstructionTrace:
             self._start_tick = ticks
             self._start_pc = self._dp.pc
 
+        entering_trap = self._cu.mpc == MPC_PAGE_FAULT
         running = self._cu.tick()
-        if not running or self._cu.mpc == 0:
+        if not entering_trap and (not running or self._cu.mpc == 0):
             opcode = Opcode(self._dp.ir >> 24)
             log.debug(
                 "%8d | %6d | %5d | %-*s | DStack %-24s | RStack %s",
@@ -540,7 +763,7 @@ def simulation(
         while running and ticks < limit:
             if trace is None:
                 if log.isEnabledFor(logging.DEBUG):
-                    mnem = _mnemonic_of_ir(ram.read(dp.pc)) if cu.mpc == 0 else ""
+                    mnem = _mnemonic_of_ir(ram.read(dp.pc)) if cu.mpc == 0 and dp.UMmode == Mode.M else ""
                     log.debug(
                         "TICK:%4d PC:%4d mPC:%2d TOS:%10d NOS:%10d  %s",
                         ticks,
