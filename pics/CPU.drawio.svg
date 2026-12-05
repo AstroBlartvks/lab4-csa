@@ -208,23 +208,7 @@
                         <g>
                             <switch>
                                 
-                                <text x="825" y="144" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                    <tspan x="825" y="144">
-                                        Decode LUT
-                                    </tspan>
-                                    <tspan x="825" y="158">
-                                        (MPC_OF_OPCODE)
-                                    </tspan>
-                                    <tspan x="825" y="172">
-                                        opcode -&gt; стартовый адрес
-                                    </tspan>
-                                    <tspan x="825" y="186">
-                                        мкп
-                                    </tspan>
-                                    <tspan x="825" y="200">
-                                        ADD+12, LIT+4, JMP+27, ...
-                                    </tspan>
-                                </text>
+                                <text x="825" y="154" fill="#000000" font-family="Helvetica" font-size="10px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="825" y="154">Decode LUT (MPC_OF_OPCODE)</tspan><tspan x="825" y="166">OP / PF → адрес микрокода</tspan><tspan x="825" y="178">ADD +12, LIT +4, JMP +27, …</tspan></text>
                             </switch>
                         </g>
                     </g>
@@ -286,19 +270,7 @@
                         <g>
                             <switch>
                                 
-                                <text x="635" y="244" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                    <tspan x="635" y="244">
-                                        control[] = {LatchPC, Latchlr, LatchMar, LatchMdr, LatchTos, LatchNos, LatchTors, DStackPush/Pop, AluOP(op), MemRequest(op), Halt}
-                                    </tspan>
-                                    <tspan x="635" y="258"></tspan>
-                                    <tspan x="635" y="272"></tspan>
-                                    <tspan x="635" y="286"></tspan>
-                                    <tspan x="635" y="300"></tspan>
-                                    <tspan x="635" y="314"></tspan>
-                                    <tspan x="635" y="328"></tspan>
-                                    <tspan x="635" y="342"></tspan>
-                                    <tspan x="635" y="356"></tspan>
-                                </text>
+                                <text x="30" y="300" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="start" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="30" y="300">control[] = {LatchPC, Latchlr, LatchMar, LatchMdr, LatchTos, LatchNos, LatchTors, DStackPush/Pop, AluOP(op), MemRequest(op), Halt}</tspan></text>
                             </switch>
                         </g>
                     </g>
@@ -486,9 +458,7 @@
                             <g>
                                 <switch>
                                     
-                                    <text x="701" y="375" fill="#000000" font-family="Helvetica" font-size="11px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                        Чтение PTE по физическим адресам
-                                    </text>
+                                    <text x="701" y="365" fill="#000000" font-family="Helvetica" font-size="11px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="701" y="365">Чтение PTE по физическим адресам</tspan></text>
                                 </switch>
                             </g>
                         </g>
@@ -3147,17 +3117,7 @@
                         <g>
                             <switch>
                                 
-                                <text x="785" y="216" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                    <tspan x="785" y="216">
-                                        U/M mode
-                                    </tspan>
-                                    <tspan x="785" y="230">
-                                        RS (10, 01,
-                                    </tspan>
-                                    <tspan x="785" y="244">
-                                        00)
-                                    </tspan>
-                                </text>
+                                <text x="785" y="223" fill="#000000" font-family="Helvetica" font-size="10px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="785" y="223">U/M mode</tspan><tspan x="785" y="235">RS (10, 01, 00)</tspan></text>
                             </switch>
                         </g>
                     </g>
@@ -3283,9 +3243,7 @@
                         <g transform="rotate(-90 920.03 226)">
                             <switch>
                                 
-                                <text x="920" y="230" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                    OP / PF
-                                </text>
+                                <text x="920" y="229" fill="#000000" font-family="Helvetica" font-size="8px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="920" y="229">OP / PF</tspan></text>
                             </switch>
                         </g>
                     </g>
@@ -3337,14 +3295,7 @@
                         <g transform="rotate(-90 899.98 66)">
                             <switch>
                                 
-                                <text x="900" y="63" fill="#000000" font-family="Helvetica" font-size="12px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);">
-                                    <tspan x="900" y="63">
-                                        wait
-                                    </tspan>
-                                    <tspan x="900" y="77">
-                                        MMU
-                                    </tspan>
-                                </text>
+                                <text x="900" y="69" fill="#000000" font-family="Helvetica" font-size="8px" text-anchor="middle" style="fill: var(--ge-adaptive-fg, #000000);"><tspan x="900" y="69">wait MMU</tspan></text>
                             </switch>
                         </g>
                     </g>
