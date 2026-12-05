@@ -380,7 +380,7 @@ machine.py <code.bin> <input.txt> [--log]
 **Параметры:**
 
 - **direct-mapped, write-back, write-allocate**;
-- **4 строки × 4 слова** (16 слов всего);
+- **16 строк × 4 слова** (64 слова, 256 байт данных);
 - hit = 1 такт, miss = +9 тактов (10 всего), dirty eviction = ещё +9 (19 всего).
 
 
@@ -388,10 +388,10 @@ machine.py <code.bin> <input.txt> [--log]
 **Разбиение адреса (32 бита):**
 
 ```text
-┌──────────────────────┬───────┬──────┐
-│         tag          │ index │offset│
-│       28 бит         │ 2 бит │ 2 бит│
-└──────────────────────┴───────┴──────┘
+PA[31:8]  tag     (24 бита)
+PA[7:4]   index   (4 бита)
+PA[3:2]   offset  (слово 0–3)
+PA[1:0]   00      (выравнивание слова)
 ```
 
 **MMIO bypass:** адреса `>= 0xFFFFFFF0` идут мимо кеша - кеш-контроллер сразу проксирует запрос в MMIO-контроллер. Это важно: иначе ввод можно было бы «закешировать» и потерять.
@@ -930,7 +930,7 @@ classDiagram
         -_mmio: MMIOController
         -_wpl: int = 4  (words per line)
         -_penalty: int = 9
-        -_cache: list~_Line~  [4 строки]
+        -_cache: list~_Line~  [16 строк]
         +stats: CacheStats
         ---
         -_busy: bool
@@ -956,7 +956,7 @@ classDiagram
     }
 
     MainMemory --o Cache : _ram (агрегация)
-    _Line --* Cache : _cache (4 строки, композиция)
+    _Line --* Cache : _cache (16 строк, композиция)
     CacheStats --* Cache : stats (композиция)
     _Op --> Cache : используется внутри
 

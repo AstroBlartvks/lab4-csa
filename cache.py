@@ -1,7 +1,7 @@
 """Модель основной памяти и кеша.
 
 MainMemory - идеальная память без задержек.
-Cache - direct-mapped, write-back, write-allocate, 4 строки x 4 слова.
+Cache - direct-mapped, write-back, write-allocate, 16 строк x 4 слова.
 Геометрия адреса: tag 28 бит, index 2 бит, offset 2 бит.
 Тайминги: hit=1, miss=1+9, dirty eviction=1+9+9.
 """
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _OFFSET_BITS = 2
-_INDEX_BITS = 2
+_INDEX_BITS = 4
 _OFFSET_MASK = (1 << _OFFSET_BITS) - 1
 _INDEX_MASK = (1 << _INDEX_BITS) - 1
 
@@ -85,8 +85,8 @@ class MainMemory:
 class Cache:
     """Direct-mapped write-back write-allocate кеш.
 
-    Геометрия фиксирована константами модуля: _INDEX_BITS строк по
-    _OFFSET_BITS слов (4 строки x 4 слова). Это согласовано с _split.
+    Геометрия фиксирована константами модуля: 1 << _INDEX_BITS строк по
+    1 << _OFFSET_BITS слов (16 строк x 4 слова). Это согласовано с _split.
 
     Тайминги (в тактах):
       hit:            1
@@ -259,8 +259,10 @@ def _split(byte_addr: int) -> tuple[int, int, int]:
     >>> _split(0x00000010)
     (0, 1, 0)
     >>> _split(0x00000040)
+    (0, 4, 0)
+    >>> _split(0x00000100)
     (1, 0, 0)
-    >>> _split(0x0000005C)
+    >>> _split(0x0000011C)
     (1, 1, 3)
     """
     word_addr = byte_addr >> 2

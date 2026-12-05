@@ -62,10 +62,10 @@ def test_eviction_clean_no_writeback() -> None:
     _run(cache)
     assert cache.stats.misses == 1
 
-    # Адрес 64 (слово 16) попадает в ту же строку, что и 0 - вытеснение.
-    cache.request(64, "read")
+    # Адрес 256 (слово 64) попадает в ту же строку, что и 0 - вытеснение.
+    cache.request(256, "read")
     _run(cache)
-    assert cache.response() == 16
+    assert cache.response() == 64
     assert cache.stats == CacheStats(hits=0, misses=2, writebacks=0)
 
 
@@ -76,9 +76,9 @@ def test_eviction_dirty_writeback() -> None:
     _run(cache)
     assert cache.stats == CacheStats(hits=0, misses=1, writebacks=0)
 
-    cache.request(64, "read")
+    cache.request(256, "read")
     _run(cache)
-    assert cache.response() == 16
+    assert cache.response() == 64
     assert cache.stats == CacheStats(hits=0, misses=2, writebacks=1)
 
     assert ram.read(0) == 42
@@ -98,8 +98,8 @@ def test_write_allocate_on_miss() -> None:
     assert cache.response() == 5
     assert cache.stats == CacheStats(hits=1, misses=1, writebacks=0)
 
-    # Байт 80 (слово 20, та же строка index=1, другой tag) - вытеснение грязной.
-    cache.request(80, "read")
+    # Байт 272 (слово 68, та же строка index=1, другой tag) - вытеснение грязной.
+    cache.request(272, "read")
     _run(cache)
     assert ram.read(16) == 77
     assert cache.stats == CacheStats(hits=1, misses=2, writebacks=1)
@@ -152,7 +152,7 @@ def test_timing_dirty_eviction_ticks() -> None:
     cache.request(0, "write", data=1)
     _run(cache)
 
-    cache.request(64, "read")
+    cache.request(256, "read")
     ticks = 0
     while cache.is_busy():
         cache.tick()
@@ -175,10 +175,20 @@ def test_timing_hit_ticks() -> None:
     assert ticks == 0
 
 
-@pytest.mark.parametrize("byte_addr", [0, 4, 8, 12, 28, 60])
-def test_split_roundtrip(byte_addr: int) -> None:
-    from cache import _split
-
-    tag, index, offset = _split(byte_addr)
-    reconstructed = ((tag << 4) | (index << 2) | offset) << 2
-    assert reconstructed == byte_addr
+@pytest.mark.parametrize(
+    ("byte_addr", "expected"),
+    [
+        (0x0000, (0, 0, 0)),
+        (0x0004, (0, 0, 1)),
+        (0x003C, (0, 3, 3)),
+        (0x0040, (0, 4, 0)),
+        (0x00FC, (0, 15, 3)),
+        (0x0100, (1, 0, 0)),
+        (0x010C, (1, 0, 3)),
+        (0x3FFFC, (1023, 15, 3)),
+    ],
+)
+def test_split_roundtrip(byte_addr: int, expected: tuple[int, int, int]) -> None:
+    tag, index, offset = cache_mod._split(byte_addr)
+    assert (tag, index, offset) == expected
+    assert cache_mod._line_byte_base(tag, index) + offset * 4 == byte_addr

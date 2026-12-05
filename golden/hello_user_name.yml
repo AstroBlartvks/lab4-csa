@@ -263,7 +263,7 @@ out_log: |-
   DEBUG   machine:simulation    TICK:  11 PC:   4 mPC: 1 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  12 PC:   4 mPC:27 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  13 PC: 344 mPC: 0 TOS:         0 NOS:         0  LIT
-  DEBUG   cache:request       cache READ  addr=0x00000158 → MISS line=1 (stall 9)
+  DEBUG   cache:request       cache READ  addr=0x00000158 → MISS line=5 (stall 9)
   DEBUG   machine:simulation    TICK:  14 PC: 348 mPC: 1 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  15 PC: 348 mPC: 1 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  16 PC: 348 mPC: 1 TOS:         0 NOS:         0  
@@ -276,10 +276,10 @@ out_log: |-
   DEBUG   machine:simulation    TICK:  23 PC: 348 mPC: 1 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  24 PC: 348 mPC: 1 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  25 PC: 348 mPC: 4 TOS:         0 NOS:         0  
-  DEBUG   cache:request       cache READ  addr=0x0000015C → HIT  line=1
+  DEBUG   cache:request       cache READ  addr=0x0000015C → HIT  line=5
   DEBUG   machine:simulation    TICK:  26 PC: 352 mPC: 5 TOS:         0 NOS:         0  
   DEBUG   machine:simulation    TICK:  27 PC: 352 mPC: 0 TOS:       616 NOS:         0  CALL
-  DEBUG   cache:request       cache READ  addr=0x00000160 → MISS line=2 (stall 9)
+  DEBUG   cache:request       cache READ  addr=0x00000160 → MISS line=6 (stall 9)
   DEBUG   machine:simulation    TICK:  28 PC: 356 mPC: 1 TOS:       616 NOS:         0  
   DEBUG   machine:simulation    TICK:  29 PC: 356 mPC: 1 TOS:       616 NOS:         0  
   DEBUG   machine:simulation    TICK:  30 PC: 356 mPC: 1 TOS:       616 NOS:         0  
@@ -300,7 +300,7 @@ out_log: |-
   DEBUG   cache:request       cache READ  addr=0x00000008 → HIT  line=0
   DEBUG   machine:simulation    TICK:  44 PC:  12 mPC: 1 TOS:       616 NOS:       616  
   DEBUG   machine:simulation    TICK:  45 PC:  12 mPC:23 TOS:       616 NOS:       616  
-  DEBUG   cache:request       cache READ  addr=0x00000268 → MISS line=2 (stall 9)
+  DEBUG   cache:request       cache READ  addr=0x00000268 → MISS line=6 (stall 9)
   DEBUG   machine:simulation    TICK:  46 PC:  12 mPC:24 TOS:       616 NOS:       616  
   DEBUG   machine:simulation    TICK:  47 PC:  12 mPC:24 TOS:       616 NOS:       616  
   DEBUG   machine:simulation    TICK:  48 PC:  12 mPC:24 TOS:       616 NOS:       616  
@@ -328,44 +328,44 @@ out_log: |-
   DEBUG   machine:simulation    TICK:  68 PC:  20 mPC: 1 TOS:        87 NOS:        87  
   DEBUG   machine:simulation    TICK:  69 PC:  20 mPC: 1 TOS:        87 NOS:        87  
   DEBUG   machine:simulation    TICK:  70 PC:  20 mPC: 1 TOS:        87 NOS:        87  
-  ... <4609 log records skipped> ...
-  DEBUG   machine:simulation    TICK:3943 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3944 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3945 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3946 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3947 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3948 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3949 PC: 596 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3950 PC: 596 mPC: 4 TOS:         0 NOS:         0  
-  DEBUG   cache:request       cache READ  addr=0x00000254 → HIT  line=1
-  DEBUG   machine:simulation    TICK:3951 PC: 600 mPC: 5 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3952 PC: 600 mPC: 0 TOS:        10 NOS:         0  LIT
-  DEBUG   cache:request       cache READ  addr=0x00000258 → HIT  line=1
-  DEBUG   machine:simulation    TICK:3953 PC: 604 mPC: 1 TOS:        10 NOS:         0  
-  DEBUG   machine:simulation    TICK:3954 PC: 604 mPC: 4 TOS:        10 NOS:         0  
-  DEBUG   cache:request       cache READ  addr=0x0000025C → HIT  line=1
-  DEBUG   machine:simulation    TICK:3955 PC: 608 mPC: 5 TOS:        10 NOS:         0  
-  DEBUG   machine:simulation    TICK:3956 PC: 608 mPC: 0 TOS:       -14 NOS:        10  STORE
-  DEBUG   cache:request       cache READ  addr=0x00000260 → MISS line=2 (stall 9)
-  DEBUG   machine:simulation    TICK:3957 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3958 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3959 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3960 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3961 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3962 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3963 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3964 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3965 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3966 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3967 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3968 PC: 612 mPC:25 TOS:       -14 NOS:        10  
-  DEBUG   machine:simulation    TICK:3969 PC: 612 mPC:26 TOS:        10 NOS:         0  
+  ... <3193 log records skipped> ...
+  DEBUG   machine:simulation    TICK:2527 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2528 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2529 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2530 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2531 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2532 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2533 PC: 596 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2534 PC: 596 mPC: 4 TOS:         0 NOS:         0  
+  DEBUG   cache:request       cache READ  addr=0x00000254 → HIT  line=5
+  DEBUG   machine:simulation    TICK:2535 PC: 600 mPC: 5 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2536 PC: 600 mPC: 0 TOS:        10 NOS:         0  LIT
+  DEBUG   cache:request       cache READ  addr=0x00000258 → HIT  line=5
+  DEBUG   machine:simulation    TICK:2537 PC: 604 mPC: 1 TOS:        10 NOS:         0  
+  DEBUG   machine:simulation    TICK:2538 PC: 604 mPC: 4 TOS:        10 NOS:         0  
+  DEBUG   cache:request       cache READ  addr=0x0000025C → HIT  line=5
+  DEBUG   machine:simulation    TICK:2539 PC: 608 mPC: 5 TOS:        10 NOS:         0  
+  DEBUG   machine:simulation    TICK:2540 PC: 608 mPC: 0 TOS:       -14 NOS:        10  STORE
+  DEBUG   cache:request       cache READ  addr=0x00000260 → MISS line=6 (stall 9)
+  DEBUG   machine:simulation    TICK:2541 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2542 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2543 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2544 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2545 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2546 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2547 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2548 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2549 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2550 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2551 PC: 612 mPC: 1 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2552 PC: 612 mPC:25 TOS:       -14 NOS:        10  
+  DEBUG   machine:simulation    TICK:2553 PC: 612 mPC:26 TOS:        10 NOS:         0  
   DEBUG   machine:write         output: 10 (0x0A)
-  DEBUG   machine:simulation    TICK:3970 PC: 612 mPC:26 TOS:        10 NOS:         0  
-  DEBUG   machine:simulation    TICK:3971 PC: 612 mPC: 0 TOS:         0 NOS:         0  HALT
-  DEBUG   cache:request       cache READ  addr=0x00000264 → HIT  line=2
-  DEBUG   machine:simulation    TICK:3972 PC: 616 mPC: 1 TOS:         0 NOS:         0  
-  DEBUG   machine:simulation    TICK:3973 PC: 616 mPC: 3 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2554 PC: 612 mPC:26 TOS:        10 NOS:         0  
+  DEBUG   machine:simulation    TICK:2555 PC: 612 mPC: 0 TOS:         0 NOS:         0  HALT
+  DEBUG   cache:request       cache READ  addr=0x00000264 → HIT  line=6
+  DEBUG   machine:simulation    TICK:2556 PC: 616 mPC: 1 TOS:         0 NOS:         0  
+  DEBUG   machine:simulation    TICK:2557 PC: 616 mPC: 3 TOS:         0 NOS:         0  
   INFO    machine:simulation    output: [87, 104, 97, 116, 32, 105, 115, 32, 121, 111, 117, 114, 32, 110, 97, 109, 101, 63, 10, 72, 101, 108, 108, 111, 44, 32, 65, 108, 105, 99, 101, 33, 10]
-  INFO    machine:simulation    ticks: 3974
-  INFO    machine:simulation    cache: hits=517 misses=202 writebacks=10
+  INFO    machine:simulation    ticks: 2558
+  INFO    machine:simulation    cache: hits=655 misses=64 writebacks=6
