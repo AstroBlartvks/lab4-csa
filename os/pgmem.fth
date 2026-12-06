@@ -69,9 +69,9 @@ static_string pgmem_is_free "Память уже освобождена"
 
 : init
     128 pgsz !
-    0x2000 start_user_space ! \ 64 страница
+    0x3000 start_user_space ! \ 64 страница
 
-    start_user_space @ 16 cells - bitmap ! \ 16 * 4 = 64 байт = 512 бит = 512 страниц блять сюда писать нельзя сука.
+    start_user_space @ 96 cells - bitmap ! \ 64 * 4 = 256 байт = 512 бит = 512 страниц блять сюда писать нельзя сука.
     0xFFFFFFFF bitmap @ ! 0xFFFFFFFF bitmap @ 4 + !
     start_user_space @ free_pg_addr !
     free_pg_addr @ pgsz @ / free_pg_num !
