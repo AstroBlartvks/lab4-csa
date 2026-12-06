@@ -68,7 +68,7 @@ def test_forth_handler_loads_from_disk_and_retries_store(tmp_path: Path) -> None
         *_CONSOLE,
         {"opcode": Opcode.HALT},
     ]
-    install = _program(guest, {0: (0x4000, PTE_U | PTE_X)})
+    install = _program(guest, {0: (0x6000, PTE_U | PTE_X)})
     source = f"""
     #include os/pgmem.fth
     variable frame
