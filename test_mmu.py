@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 from struct import iter_unpack
 
@@ -97,6 +98,7 @@ def test_forth_handler_loads_from_disk_and_retries_store(tmp_path: Path) -> None
         (Opcode.SET_PTBR, 0x3000, 8, FaultCause.PRIVILEGED),
         (Opcode.SET_SYSCALL_PAGE, 160, 8, FaultCause.PRIVILEGED),
         (Opcode.SYSRET, 0, 8, FaultCause.PRIVILEGED),
+        (Opcode.TLB_FLUSH, 0, 8, FaultCause.PRIVILEGED),
         (Opcode.LOAD, MMIO_DISK_ADDR, MMIO_DISK_ADDR, FaultCause.PERMISSION),
         (Opcode.LOAD, 0x08000000, 0x08000000, FaultCause.INVALID_ADDRESS),
         (Opcode.STORE, 0x80, 0x80, FaultCause.PERMISSION),
@@ -124,6 +126,16 @@ def test_fault_can_abort_user_and_return_to_kernel(
     assert not disk.exists()
 
 
+def _translate_va(mmu: MemoryManagementUnit, va: int, access: MemOp) -> tuple[int | PageFault, int]:
+    mmu.begin(va, access)
+    for ticks in range(1, 100):
+        result = mmu.tick()
+        if result is not None:
+            assert not mmu.is_busy()
+            return result, ticks
+    pytest.fail("MMU did not finish")
+
+
 def test_level_two_leaf_and_alignment() -> None:
     ram = MainMemory()
     ram.write(_ROOT, _pte(_L2, PTE_VALID))
@@ -136,14 +148,53 @@ def test_level_two_leaf_and_alignment() -> None:
         (0x1234, 0x9234),
         (0x4004, PageFault(0x4004, MemOp.Read, FaultCause.INVALID_PTE)),
     ]:
-        mmu.begin(va, MemOp.Read)
-        result = None
-        for _ in range(100):
-            result = mmu.tick()
-            if result is not None:
-                break
+        result, _ = _translate_va(mmu, va, MemOp.Read)
         assert result == expected
-        assert not mmu.is_busy()
+
+
+def test_tlb_hit_reuses_page_and_checks_permissions(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="mmu")
+    ram = MainMemory()
+    ram.write(_ROOT, _pte(_L2, PTE_VALID))
+    ram.write(_L2, _pte(_L3, PTE_VALID))
+    ram.write(_L3, _pte(0x4000, PTE_LEAF | PTE_R | PTE_U | PTE_VALID))
+    mmu = MemoryManagementUnit(Cache(ram))
+    mmu.ptbr = _ROOT
+
+    pa, miss_ticks = _translate_va(mmu, 4, MemOp.Read)
+    assert pa == 0x4004
+    assert miss_ticks > 2
+    assert _translate_va(mmu, 8, MemOp.Read) == (0x4008, 2)
+    assert _translate_va(mmu, 8, MemOp.Write) == (PageFault(8, MemOp.Write, FaultCause.PERMISSION), 2)
+    assert (mmu.tlb_hits, mmu.tlb_misses) == (2, 1)
+    assert "MMU read VA=00000004 -> PA=00004004 (TLB miss)" in caplog.messages
+    assert "MMU read VA=00000008 -> PA=00004008 (TLB hit)" in caplog.messages
+
+
+def test_tlb_replaces_entries_and_flushes_when_ptbr_changes() -> None:
+    ram = MainMemory()
+    flags = PTE_LEAF | PTE_R | PTE_U | PTE_VALID
+    ram.write(_ROOT, _pte(_L2, PTE_VALID))
+    ram.write(_L2, _pte(_L3, PTE_VALID))
+    for vpn in range(9):
+        ram.write(_L3 + 4 * vpn, _pte(0x4000 + 128 * vpn, flags))
+    ram.write(0x3800, _pte(0x3A00, PTE_VALID))
+    ram.write(0x3A00, _pte(0x3C00, PTE_VALID))
+    ram.write(0x3C00, _pte(0x7000, flags))
+    mmu = MemoryManagementUnit(Cache(ram))
+    mmu.ptbr = _ROOT
+
+    for vpn in range(8):
+        _translate_va(mmu, 128 * vpn, MemOp.Read)
+    assert _translate_va(mmu, 0, MemOp.Read) == (0x4000, 2)
+    _translate_va(mmu, 8 * 128, MemOp.Read)
+    pa, miss_ticks = _translate_va(mmu, 0, MemOp.Read)
+    assert pa == 0x4000
+    assert miss_ticks > 2
+    mmu.ptbr = 0x3800
+    pa, miss_ticks = _translate_va(mmu, 0, MemOp.Read)
+    assert pa == 0x7000
+    assert miss_ticks > 2
 
 
 def test_fetch_requires_execute_permission(tmp_path: Path) -> None:
@@ -236,3 +287,17 @@ def test_trap_abort_requires_page_fault_even_in_syscall_handler(tmp_path: Path) 
     """
     with pytest.raises(RuntimeError, match="Page fault handler is not active"):
         _run_guest(source, tmp_path / "disk.disk")
+
+
+def test_tlb_flush_exposes_pte_update_without_switching_ptbr(tmp_path: Path) -> None:
+    va = 0x800
+    entry = _L3 + 4 * (va // 128)
+    flags = PTE_LEAF | PTE_R | PTE_U | PTE_VALID
+    install = _install_syscall_guest(f"{va} @ emit 0 0 0 0 0 syscall drop {va} @ emit")
+    source = f"""
+    : remap {_pte(0x7080, flags)} {entry} ! tlb_flush 0 sysret ;
+    {install}
+    {_pte(0x7000, flags)} {entry} ! 65 0x7000 ! 66 0x7080 !
+    ' remap 0x5000 ! 160 set_syscall_page {_ROOT} set_ptbr 0 enter_user
+    """
+    assert _run_guest(source, tmp_path / "disk.disk") == "AB"

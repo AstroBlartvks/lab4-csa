@@ -403,6 +403,7 @@ _BUILTINS: dict[str, Opcode] = {
     "set_syscall_page": Opcode.SET_SYSCALL_PAGE,
     "syscall": Opcode.SYSCALL,
     "sysret": Opcode.SYSRET,
+    "tlb_flush": Opcode.TLB_FLUSH,
 }
 
 

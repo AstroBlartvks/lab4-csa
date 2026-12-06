@@ -625,6 +625,8 @@ class ControlUnit:
             self._enter_user()
         elif op == Opcode.TRAP_RET:
             self._return_from_trap()
+        elif op == Opcode.TLB_FLUSH:
+            self._dp.mmu.flush_tlb()
         else:
             self._require_trap()
             self._finish_user()
@@ -863,6 +865,8 @@ def simulation(
     if ticks >= limit:
         log.warning("Simulation limit reached (%d ticks)", limit)
 
+    dp.mmu.log_tlb_stats()
+
     if dump_path is not None:
         dump_path.write_text(
             "".join(
@@ -924,6 +928,7 @@ def main() -> None:
 
     if args.trace_instructions:
         log.setLevel(logging.DEBUG)
+        logging.getLogger("mmu").setLevel(logging.DEBUG)
     symbols = (
         {int(addr): name for addr, name in json.loads(args.symbols.read_text(encoding="utf-8")).items()}
         if args.symbols

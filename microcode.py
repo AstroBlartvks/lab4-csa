@@ -426,6 +426,8 @@ MPROGRAM: list[list[Signal]] = [
     [LatchSyscallContext(SyscallContextSel.RestoreRegisters), SetUserMode(enabled=True), LatchMpc(MpcSel.Zero)],
     # [68] ошибка syscall: завершить гостя и сигнализировать ядру
     [AbortSyscall(), LatchMpc(MpcSel.Zero)],
+    # [69] TLB_FLUSH
+    [SystemControl(Opcode.TLB_FLUSH), LatchMpc(MpcSel.Zero)],
 ]
 
 MPC_PAGE_FAULT = 47
@@ -475,6 +477,7 @@ MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.SET_SYSCALL_PAGE: 48,
     Opcode.SYSCALL: 49,
     Opcode.SYSRET: 64,
+    Opcode.TLB_FLUSH: 69,
 }
 
 

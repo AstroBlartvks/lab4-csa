@@ -80,6 +80,7 @@ class Opcode(IntEnum):
     SET_SYSCALL_PAGE = 0x6A
     SYSCALL = 0x6B
     SYSRET = 0x6C
+    TLB_FLUSH = 0x6D
 
 
 class Instruction(TypedDict, total=False):
@@ -137,6 +138,7 @@ MNEMONICS: dict[Opcode, str] = {
     Opcode.SET_SYSCALL_PAGE: "SET_SYSCALL_PAGE",
     Opcode.SYSCALL: "SYSCALL",
     Opcode.SYSRET: "SYSRET",
+    Opcode.TLB_FLUSH: "TLB_FLUSH",
 }
 
 MNEMONIC_TO_OPCODE: dict[str, Opcode] = {mnem: op for op, mnem in MNEMONICS.items()}
