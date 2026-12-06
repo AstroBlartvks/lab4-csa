@@ -392,7 +392,6 @@ _BUILTINS: dict[str, Opcode] = {
     "execute": Opcode.EXECUTE,
     "nop": Opcode.NOP,
     "set_ptbr": Opcode.SET_PTBR,
-    "set_pgsize": Opcode.SET_PGSIZE,
     "set_fault_vector": Opcode.SET_FAULT_VECTOR,
     "enter_user": Opcode.ENTER_USER,
     "fault_va": Opcode.FAULT_VA,

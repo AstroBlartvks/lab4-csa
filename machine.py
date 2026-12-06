@@ -60,7 +60,7 @@ from microcode import (
     TorsSel,
     TosSel,
 )
-from mmu import FaultCause, MemoryManagementUnit, Mode, PageFault
+from mmu import PAGE_SIZE, ROOT_TABLE_BYTES, FaultCause, MemoryManagementUnit, Mode, PageFault
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ _MEM_SIZE = 65536
 _DS_SIZE = 256
 _RS_SIZE = 256
 
-_MMU_WRITES = frozenset({Opcode.SET_PTBR, Opcode.SET_PGSIZE, Opcode.SET_FAULT_VECTOR})
+_MMU_WRITES = frozenset({Opcode.SET_PTBR, Opcode.SET_FAULT_VECTOR})
 _FAULT_READS = frozenset({Opcode.FAULT_PC, Opcode.FAULT_VA, Opcode.FAULT_ACCESS, Opcode.FAULT_CAUSE})
 _ACCESS_CODE = {MemOp.Read: 0, MemOp.Write: 1, MemOp.Fetch: 2}
 
@@ -90,7 +90,6 @@ class _Stacks:
 class _KernelContext:
     pc: int
     ptbr: int
-    page_shift: int
     stacks: _Stacks
 
 
@@ -99,7 +98,6 @@ class _TrapFrame:
     pc: int
     fault: PageFault
     ptbr: int
-    page_shift: int
     stacks: _Stacks
 
 
@@ -564,7 +562,7 @@ class ControlUnit:
             message = f"Unhandled page fault: {fault.cause.name}, VA={fault.va:#x}"
             raise RuntimeError(message)
         dp = self._dp
-        self._trap = _TrapFrame(self._instruction_pc, fault, dp.mmu.ptbr, dp.mmu.page_shift, dp.save_stacks())
+        self._trap = _TrapFrame(self._instruction_pc, fault, dp.mmu.ptbr, dp.save_stacks())
         self._pending_fault = None
         dp.load_stacks(_Stacks())
         dp.UMmode, dp.pc = Mode.M, self._fault_vector
@@ -587,13 +585,8 @@ class ControlUnit:
     def _write_mmu_register(self, op: Opcode) -> None:
         dp = self._dp
         value = dp.tos
-        if op == Opcode.SET_PGSIZE:
-            if value not in (128, 256):
-                message = f"Invalid page size: {value}"
-                raise ValueError(message)
-            dp.mmu.page_shift = value.bit_length() - 1
-        elif op == Opcode.SET_PTBR:
-            if value < 0 or value % (1 << dp.mmu.page_shift) or value + 256 > self._cache.memory_size:
+        if op == Opcode.SET_PTBR:
+            if value < 0 or value % PAGE_SIZE or value + ROOT_TABLE_BYTES > self._cache.memory_size:
                 message = f"Invalid PTBR: {value:#x}"
                 raise ValueError(message)
             dp.mmu.ptbr = value
@@ -627,14 +620,14 @@ class ControlUnit:
             raise RuntimeError(message)
         dp = self._dp
         entry = dp.pop() & 0xFFFFFFFF
-        self._kernel = _KernelContext(dp.pc, dp.mmu.ptbr, dp.mmu.page_shift, dp.save_stacks())
+        self._kernel = _KernelContext(dp.pc, dp.mmu.ptbr, dp.save_stacks())
         dp.load_stacks(_Stacks())
         dp.pc, dp.UMmode = entry, Mode.U
 
     def _return_from_trap(self) -> None:
         frame = self._require_trap()
         dp = self._dp
-        dp.mmu.ptbr, dp.mmu.page_shift = frame.ptbr, frame.page_shift
+        dp.mmu.ptbr = frame.ptbr
         dp.load_stacks(frame.stacks)
         dp.pc, dp.UMmode = frame.pc, Mode.U
         self._trap = None
@@ -643,7 +636,7 @@ class ControlUnit:
         context = self._kernel
         assert context is not None
         dp = self._dp
-        dp.mmu.ptbr, dp.mmu.page_shift = context.ptbr, context.page_shift
+        dp.mmu.ptbr = context.ptbr
         dp.load_stacks(context.stacks)
         dp.pc, dp.UMmode = context.pc, Mode.M
         self._kernel = None

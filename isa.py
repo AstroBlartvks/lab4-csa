@@ -69,7 +69,6 @@ class Opcode(IntEnum):
 
     # MMU и обработка исключений
     SET_PTBR = 0x60
-    SET_PGSIZE = 0x61
     SET_FAULT_VECTOR = 0x62
     ENTER_USER = 0x63
     FAULT_VA = 0x64
@@ -124,7 +123,6 @@ MNEMONICS: dict[Opcode, str] = {
     Opcode.R_FROM: "R>",
     Opcode.R_FETCH: "R@",
     Opcode.SET_PTBR: "SET_PTBR",
-    Opcode.SET_PGSIZE: "SET_PGSIZE",
     Opcode.SET_FAULT_VECTOR: "SET_FAULT_VECTOR",
     Opcode.ENTER_USER: "ENTER_USER",
     Opcode.FAULT_VA: "FAULT_VA",
