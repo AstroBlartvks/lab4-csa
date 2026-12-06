@@ -33,9 +33,10 @@ mkfs.init
 1 = if 0 system_work ! then
 drop
 
-\ 12 0x168 vm.load_program 0= if
-\     0 enter_user
-\ then
+12 0x598 vm.load_program 0= if
+    0 enter_user
+then
+cr
 
 \\ os start
 begin

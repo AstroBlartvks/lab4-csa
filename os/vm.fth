@@ -102,7 +102,7 @@ variable load_va
         dup 128 * dup 1 _clear_pages              \ pgnum pa
         load_disk @ dup r@ + _read_page_from_disk_to_pa
 
-        16 << 0x37 or                             \ V/L/R/X/U
+        16 << 0x3F or                             \ V/L/R/X/U
         load_l3 @ load_va @ 7 >> cells + !
 
         load_disk @ r@ + load_disk !

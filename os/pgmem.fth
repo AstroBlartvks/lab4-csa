@@ -110,12 +110,13 @@ static_string pgmem_is_free "Память уже освобождена"
 
 : init
     128 pgsz !
-    0x3000 start_user_space ! \ кадр №96
+    0x4000 start_user_space ! \ кадр №96
 
     start_user_space @ 64 cells - bitmap ! \ 2048 бит на 2048 кадров
     0xFFFFFFFF bitmap @ !
     0xFFFFFFFF bitmap @ 1 cells + !
     0xFFFFFFFF bitmap @ 2 cells + !
+    0xFFFFFFFF bitmap @ 3 cells + !
 
     start_user_space @ free_pg_addr !
     free_pg_addr @ pgsz @ / free_pg_num !
