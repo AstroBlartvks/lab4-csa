@@ -3,7 +3,6 @@
 *.bin.hex
 /os/logs/
 /os/dump/
-/disk.disk
 disk.disk.bak
 
 # Python
