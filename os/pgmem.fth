@@ -67,12 +67,56 @@ static_string pgmem_is_free "Память уже освобождена"
     
 ;
 
+: allocate_pages ( n -- pgnum )
+\ Выделяет n страниц подряд, возвращает номер первой или -1
+    dup 0 <= if drop -1 exit then
+
+    start_user_space @ bitmap @ - 8 *
+    0x40000 pgsz @ /
+    2dup > if swap then drop
+    2dup > if 2drop -1 exit then
+    >r                             
+
+    bitmap @
+    begin
+        dup start_user_space @ <
+        if dup @ 0xFFFFFFFF = else 0 then
+    while
+        1 cells +
+    repeat
+    bitmap @ - 8 *                   
+    0 free_pg_num !
+
+    begin dup r@ < while
+        dup 32 / cells bitmap @ + @
+        over 32 mod 0x80000000 swap >> and
+        if 0 free_pg_num ! else free_pg_num @ 1+ free_pg_num ! then
+
+        over free_pg_num @ = if
+            r> drop
+            over - 1+ swap            \ первая страница n
+            over >r over +            \ страница конец R: первая
+            begin 2dup < while
+                over dup 32 / cells bitmap @ + swap 32 mod
+                0x80000000 swap >> over @ or swap !
+                swap 1+ swap
+            repeat
+            2drop r> exit
+        then
+        1+
+    repeat
+    2drop r> drop -1
+;
+
 : init
     128 pgsz !
-    0x3000 start_user_space ! \ 64 страница
+    0x3000 start_user_space ! \ кадр №96
 
-    start_user_space @ 96 cells - bitmap ! \ 64 * 4 = 256 байт = 512 бит = 512 страниц блять сюда писать нельзя сука.
-    0xFFFFFFFF bitmap @ ! 0xFFFFFFFF bitmap @ 4 + !
+    start_user_space @ 64 cells - bitmap ! \ 2048 бит на 2048 кадров
+    0xFFFFFFFF bitmap @ !
+    0xFFFFFFFF bitmap @ 1 cells + !
+    0xFFFFFFFF bitmap @ 2 cells + !
+
     start_user_space @ free_pg_addr !
     free_pg_addr @ pgsz @ / free_pg_num !
 ;

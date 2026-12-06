@@ -2,14 +2,20 @@
 #include "io.fth"
 #include "utils.fth"
 #include "mkfs.fth"
-#include "pgmem.fth"
 
 #include "calc.fth"
 #include "help.fth"
 
+#include "vm.fth"
+#include "syscall.fth"
+
+vm.init
+syscall.init
+
 \\ os alloc
 variable system_work
 variable user_command_ptr 63 allot
+
 
 #define cmd_input_please 0x3E3E2000 \\ ">> " 
 
@@ -27,8 +33,9 @@ mkfs.init
 1 = if 0 system_work ! then
 drop
 
-\\page memory
-pgmem.init
+\ 12 0x168 vm.load_program 0= if
+\     0 enter_user
+\ then
 
 \\ os start
 begin

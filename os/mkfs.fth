@@ -5,6 +5,10 @@
 
 variable current_inode
 
+: read_word ( addr -- word )
+    disk-addr ! disk-data @
+;
+
 : init 
 
     0 disk-addr !
