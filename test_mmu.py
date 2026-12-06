@@ -3,9 +3,9 @@ from struct import iter_unpack
 
 import pytest
 
-from cache import Cache, MainDisk, MainMemory
+from cache import MMIO_DISK_ADDR, MMIO_OUT_PORT, Cache, MainDisk, MainMemory
 from isa import Instruction, Opcode, to_bytes
-from machine import MMIO_DISK_ADDR, MMIO_OUT_PORT, simulation
+from machine import simulation
 from microcode import MemOp
 from mmu import PTE_LEAF, PTE_R, PTE_U, PTE_VALID, PTE_X, FaultCause, MemoryManagementUnit, PageFault
 from translator import translate
@@ -95,6 +95,8 @@ def test_forth_handler_loads_from_disk_and_retries_store(tmp_path: Path) -> None
     ("guest_instruction", "operand", "fault_va", "cause"),
     [
         (Opcode.SET_PTBR, 0x3000, 8, FaultCause.PRIVILEGED),
+        (Opcode.SET_SYSCALL_PAGE, 160, 8, FaultCause.PRIVILEGED),
+        (Opcode.SYSRET, 0, 8, FaultCause.PRIVILEGED),
         (Opcode.LOAD, MMIO_DISK_ADDR, MMIO_DISK_ADDR, FaultCause.PERMISSION),
         (Opcode.LOAD, 0x08000000, 0x08000000, FaultCause.INVALID_ADDRESS),
         (Opcode.STORE, 0x80, 0x80, FaultCause.PERMISSION),
@@ -176,3 +178,61 @@ def test_fault_on_literal_value_retries_fetch_from_original_pc(tmp_path: Path) -
     ' handler set_fault_vector {_ROOT} set_ptbr 124 enter_user 75 emit
     """
     assert _run_guest(source, tmp_path / "disk.disk") == "FAK"
+
+
+def _install_syscall_guest(source: str) -> str:
+    code = translate(source)
+    pages = {va: (0x6000 + 2 * va, PTE_U | PTE_X) for va in range(0, len(to_bytes(code)), 128)}
+    return _program(code, pages)
+
+
+def test_syscall_dispatches_physical_slot_and_restores_guest(tmp_path: Path) -> None:
+    install = _install_syscall_guest("90 33 >r 1 2 3 0 127 syscall emit 2 3 4 0 0 syscall emit emit r> emit")
+    source = f"""
+    : combine 2 * + 3 * + 5 * + ;
+    : handler 91 >r combine r> drop 0x3800 set_ptbr sysret ;
+    {install}
+    ' handler 0x5000 ! ' handler 0x51FC ! 160 set_syscall_page
+    {_ROOT} set_ptbr
+    63 >r 75 0 enter_user emit r> emit
+    """
+    assert _run_guest(source, tmp_path / "disk.disk") == "8MZ!K?"
+
+
+@pytest.mark.parametrize(
+    ("args", "setup"),
+    [
+        ("0 0 0 0 0", ""),
+        ("0 0 0 0 -1", "160 set_syscall_page"),
+        ("0 0 0 0 128", "160 set_syscall_page"),
+        ("0 0 0 0 0", "160 set_syscall_page"),
+        ("0 0 0 0 0", "3 0x5000 ! 160 set_syscall_page"),
+        ("0 0 0 0 0", "0x40000 0x5000 ! 160 set_syscall_page"),
+        ("0", "160 set_syscall_page"),
+    ],
+)
+def test_invalid_syscall_exits_guest_and_reports_failure(tmp_path: Path, args: str, setup: str) -> None:
+    install = _install_syscall_guest(f"{args} syscall 88 emit")
+    source = f"""
+    {install} {setup} {_ROOT} set_ptbr
+    65 0 enter_user -1 = if 70 emit then emit
+    """
+    assert _run_guest(source, tmp_path / "disk.disk") == "FA"
+
+
+def test_syscall_table_must_fit_entirely_in_ram(tmp_path: Path) -> None:
+    disk = tmp_path / "disk.disk"
+    assert _run_guest("2044 set_syscall_page 65 emit", disk) == "A"
+    with pytest.raises(ValueError, match="Invalid syscall page"):
+        _run_guest("2045 set_syscall_page", disk)
+
+
+def test_trap_abort_requires_page_fault_even_in_syscall_handler(tmp_path: Path) -> None:
+    install = _install_syscall_guest("0 0 0 0 0 syscall")
+    source = f"""
+    : handler trap_abort ;
+    {install}
+    ' handler 0x5000 ! 160 set_syscall_page {_ROOT} set_ptbr 0 enter_user
+    """
+    with pytest.raises(RuntimeError, match="Page fault handler is not active"):
+        _run_guest(source, tmp_path / "disk.disk")

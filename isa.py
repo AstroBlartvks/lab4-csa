@@ -77,6 +77,9 @@ class Opcode(IntEnum):
     FAULT_PC = 0x67
     TRAP_RET = 0x68
     TRAP_ABORT = 0x69
+    SET_SYSCALL_PAGE = 0x6A
+    SYSCALL = 0x6B
+    SYSRET = 0x6C
 
 
 class Instruction(TypedDict, total=False):
@@ -131,6 +134,9 @@ MNEMONICS: dict[Opcode, str] = {
     Opcode.FAULT_PC: "FAULT_PC",
     Opcode.TRAP_RET: "TRAP_RET",
     Opcode.TRAP_ABORT: "TRAP_ABORT",
+    Opcode.SET_SYSCALL_PAGE: "SET_SYSCALL_PAGE",
+    Opcode.SYSCALL: "SYSCALL",
+    Opcode.SYSRET: "SYSRET",
 }
 
 MNEMONIC_TO_OPCODE: dict[str, Opcode] = {mnem: op for op, mnem in MNEMONICS.items()}

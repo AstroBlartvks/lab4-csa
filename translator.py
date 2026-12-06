@@ -400,6 +400,9 @@ _BUILTINS: dict[str, Opcode] = {
     "fault_pc": Opcode.FAULT_PC,
     "trap_ret": Opcode.TRAP_RET,
     "trap_abort": Opcode.TRAP_ABORT,
+    "set_syscall_page": Opcode.SET_SYSCALL_PAGE,
+    "syscall": Opcode.SYSCALL,
+    "sysret": Opcode.SYSRET,
 }
 
 

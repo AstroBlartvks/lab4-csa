@@ -31,10 +31,13 @@ from isa import MNEMONICS, Instruction, Opcode, from_bytes, to_bytes
 from microcode import (
     MPC_OF_OPCODE,
     MPC_PAGE_FAULT,
+    MPC_SYSCALL_ABORT,
     MPROGRAM,
+    AbortSyscall,
     AcceptPageFault,
     AluOp,
     AluOpSel,
+    CheckSysret,
     DStackPop,
     DStackPush,
     Halt,
@@ -44,8 +47,11 @@ from microcode import (
     LatchMpc,
     LatchNos,
     LatchPc,
+    LatchSyscallContext,
+    LatchSyscallSlot,
     LatchTors,
     LatchTos,
+    LoadSyscallArg,
     MarSel,
     MdrSel,
     MemOp,
@@ -55,7 +61,10 @@ from microcode import (
     PcSel,
     RStackPop,
     RStackPush,
+    SaveSyscallArg,
+    SetUserMode,
     Signal,
+    SyscallContextSel,
     SystemControl,
     TorsSel,
     TosSel,
@@ -67,8 +76,10 @@ log = logging.getLogger(__name__)
 _MEM_SIZE = 65536
 _DS_SIZE = 256
 _RS_SIZE = 256
+_SYSCALL_COUNT = 128
+_SYSCALL_TABLE_BYTES = _SYSCALL_COUNT * 4
 
-_MMU_WRITES = frozenset({Opcode.SET_PTBR, Opcode.SET_FAULT_VECTOR})
+_SYSTEM_WRITES = frozenset({Opcode.SET_PTBR, Opcode.SET_FAULT_VECTOR, Opcode.SET_SYSCALL_PAGE})
 _FAULT_READS = frozenset({Opcode.FAULT_PC, Opcode.FAULT_VA, Opcode.FAULT_ACCESS, Opcode.FAULT_CAUSE})
 _ACCESS_CODE = {MemOp.Read: 0, MemOp.Write: 1, MemOp.Fetch: 2}
 
@@ -87,7 +98,7 @@ class _Stacks:
 
 
 @dataclass(frozen=True)
-class _KernelContext:
+class _ExecutionContext:
     pc: int
     ptbr: int
     stacks: _Stacks
@@ -268,13 +279,14 @@ class DataPath:
             self.pc += 4
         elif sel == PcSel.Jmp:
             self.pc = self.ir_operand
-        elif sel == PcSel.Jz:
-            if self.flag_z:
-                self.pc = self.ir_operand
+        elif sel == PcSel.Jz and self.flag_z:
+            self.pc = self.ir_operand
         elif sel == PcSel.FromTors:
             self.pc = self.tors
         elif sel == PcSel.FromTos:
             self.pc = self.tos
+        elif sel == PcSel.FromMdr:
+            self.pc = self.mdr
 
     def latch_ir(self) -> None:
         """IR <- MDR."""
@@ -328,6 +340,9 @@ class DataPath:
         stack = [self.tos, self.nos][: self._dstack_depth]
         stack.extend(self._ds[(self.dsp - 1 - i) % _DS_SIZE] for i in range(self._dstack_depth - 2))
         return stack
+
+    def has_data(self, count: int) -> bool:
+        return self._dstack_depth >= count
 
     def return_stack(self) -> list[int]:
         """Return the return stack from top to bottom."""
@@ -429,8 +444,12 @@ class ControlUnit:
         self._waiting: tuple[MemOp, list[Signal]] | None = None
         self._pending_fault: PageFault | None = None
         self._fault_vector: int | None = None
-        self._kernel: _KernelContext | None = None
+        self._kernel: _ExecutionContext | None = None
         self._trap: _TrapFrame | None = None
+        self._syscall_page: int | None = None
+        self._syscall_context: _ExecutionContext | None = None
+        self._syscall_stacks = _Stacks()
+        self._syscall_args = [0] * 4
 
     def tick(self) -> bool:
         """Advance the CU, accepting a pending fault before any stall."""
@@ -515,6 +534,8 @@ class ControlUnit:
             self._system_control(sig.op)
         elif isinstance(sig, AcceptPageFault):
             self._accept_page_fault()
+        elif isinstance(sig, SetUserMode):
+            dp.UMmode = Mode.U if sig.enabled else Mode.M
         else:
             self._apply_stacks(sig)
 
@@ -529,6 +550,26 @@ class ControlUnit:
             dp.rstack_push()
         elif isinstance(sig, RStackPop):
             dp.rstack_pop()
+        else:
+            self._apply_syscall(sig)
+
+    def _apply_syscall(self, sig: Signal) -> None:
+        dp = self._dp
+        if isinstance(sig, LatchSyscallSlot):
+            assert self._syscall_page is not None
+            dp.mar = self._syscall_page * PAGE_SIZE + dp.tos * 4
+        elif isinstance(sig, SaveSyscallArg):
+            self._syscall_args[sig.index] = dp.tos
+        elif isinstance(sig, LoadSyscallArg):
+            dp.tos = self._syscall_args[sig.index]
+        elif isinstance(sig, LatchSyscallContext):
+            self._latch_syscall_context(sig.sel)
+        elif isinstance(sig, CheckSysret):
+            self._check_sysret()
+        elif isinstance(sig, AbortSyscall):
+            self._finish_user()
+            dp.dstack_push()
+            dp.tos = -1
 
     def _apply_mpc(self, sig: LatchMpc) -> None:
         if sig.sel == MpcSel.Zero:
@@ -537,6 +578,12 @@ class ControlUnit:
             self.mpc += 1
         elif sig.sel == MpcSel.Opcode:
             self._dispatch_opcode()
+        elif sig.sel == MpcSel.SyscallCheck:
+            self._check_syscall()
+        elif sig.sel == MpcSel.SyscallTarget:
+            target = self._dp.mdr
+            valid = 0 < target < self._cache.memory_size and target % 4 == 0
+            self.mpc = self.mpc + 1 if valid else MPC_SYSCALL_ABORT
 
     def _dispatch_opcode(self) -> None:
         try:
@@ -570,8 +617,8 @@ class ControlUnit:
     def _system_control(self, op: Opcode) -> None:
         if self._dp.UMmode == Mode.U:
             self._queue_fault(PageFault(self._instruction_pc, MemOp.Fetch, FaultCause.PRIVILEGED))
-        elif op in _MMU_WRITES:
-            self._write_mmu_register(op)
+        elif op in _SYSTEM_WRITES:
+            self._write_system_register(op)
         elif op in _FAULT_READS:
             self._read_fault_register(op)
         elif op == Opcode.ENTER_USER:
@@ -582,7 +629,7 @@ class ControlUnit:
             self._require_trap()
             self._finish_user()
 
-    def _write_mmu_register(self, op: Opcode) -> None:
+    def _write_system_register(self, op: Opcode) -> None:
         dp = self._dp
         value = dp.tos
         if op == Opcode.SET_PTBR:
@@ -590,6 +637,11 @@ class ControlUnit:
                 message = f"Invalid PTBR: {value:#x}"
                 raise ValueError(message)
             dp.mmu.ptbr = value
+        elif op == Opcode.SET_SYSCALL_PAGE:
+            if value < 0 or value * PAGE_SIZE + _SYSCALL_TABLE_BYTES > self._cache.memory_size:
+                message = f"Invalid syscall page: {value}"
+                raise ValueError(message)
+            self._syscall_page = value
         else:
             if not 0 <= value < self._cache.memory_size or value % 4:
                 message = f"Invalid fault vector: {value:#x}"
@@ -614,13 +666,47 @@ class ControlUnit:
         self._dp.dstack_push()
         self._dp.tos = (value + 0x80000000) % 0x100000000 - 0x80000000
 
+    def _check_syscall(self) -> None:
+        dp = self._dp
+        if dp.UMmode != Mode.U:
+            message = "SYSCALL requires user mode"
+            raise RuntimeError(message)
+        valid = self._syscall_page is not None and dp.has_data(5) and 0 <= dp.tos < _SYSCALL_COUNT
+        self.mpc = self.mpc + 1 if valid else MPC_SYSCALL_ABORT
+
+    def _latch_syscall_context(self, sel: SyscallContextSel) -> None:
+        dp = self._dp
+        if sel == SyscallContextSel.Save:
+            self._syscall_context = _ExecutionContext(dp.pc, dp.mmu.ptbr, dp.save_stacks())
+        elif sel == SyscallContextSel.HandlerStacks:
+            dp.load_stacks(self._syscall_stacks)
+        else:
+            context = self._syscall_context
+            assert context is not None
+            if sel == SyscallContextSel.GuestStacks:
+                dp.load_stacks(context.stacks)
+            else:
+                dp.pc, dp.mmu.ptbr = context.pc, context.ptbr
+                self._syscall_context = None
+
+    def _check_sysret(self) -> None:
+        dp = self._dp
+        if dp.UMmode == Mode.U:
+            self._queue_fault(PageFault(self._instruction_pc, MemOp.Fetch, FaultCause.PRIVILEGED))
+        elif self._syscall_context is None:
+            message = "SYSRET requires an active syscall"
+            raise RuntimeError(message)
+        elif not dp.has_data(1):
+            message = "SYSRET requires a result on the handler data stack"
+            raise RuntimeError(message)
+
     def _enter_user(self) -> None:
         if self._kernel is not None:
             message = "A user context is already active"
             raise RuntimeError(message)
         dp = self._dp
         entry = dp.pop() & 0xFFFFFFFF
-        self._kernel = _KernelContext(dp.pc, dp.mmu.ptbr, dp.save_stacks())
+        self._kernel = _ExecutionContext(dp.pc, dp.mmu.ptbr, dp.save_stacks())
         dp.load_stacks(_Stacks())
         dp.pc, dp.UMmode = entry, Mode.U
 
@@ -641,6 +727,7 @@ class ControlUnit:
         dp.pc, dp.UMmode = context.pc, Mode.M
         self._kernel = None
         self._trap = None
+        self._syscall_context = None
 
 
 class _InstructionTrace:

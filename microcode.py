@@ -18,6 +18,7 @@ class PcSel(Enum):
     Jz = "jz"
     FromTors = "from_tors"
     FromTos = "from_tos"
+    FromMdr = "from_mdr"
 
 
 class MarSel(Enum):
@@ -64,6 +65,15 @@ class MpcSel(Enum):
     Zero = "zero"
     Next = "next"
     Opcode = "opcode"
+    SyscallCheck = "syscall_check"
+    SyscallTarget = "syscall_target"
+
+
+class SyscallContextSel(Enum):
+    Save = "save"
+    HandlerStacks = "handler_stacks"
+    GuestStacks = "guest_stacks"
+    RestoreRegisters = "restore_registers"
 
 
 class AluOpSel(Enum):
@@ -198,6 +208,49 @@ class AcceptPageFault:
     """Войти в обработчик сохранённой ошибки доступа."""
 
 
+@dataclass(frozen=True)
+class LatchSyscallSlot:
+    """MAR <- SYSCALL_PAGE * PAGE_SIZE + TOS * 4."""
+
+
+@dataclass(frozen=True)
+class SaveSyscallArg:
+    """Сохранить TOS в указанный разряд буфера аргументов."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class LoadSyscallArg:
+    """Загрузить аргумент из указанного разряда буфера в TOS."""
+
+    index: int
+
+
+@dataclass(frozen=True)
+class LatchSyscallContext:
+    """Сохранить или восстановить часть контекста гостя."""
+
+    sel: SyscallContextSel
+
+
+@dataclass(frozen=True)
+class SetUserMode:
+    """Переключить режим обращения к памяти."""
+
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class CheckSysret:
+    """Проверить режим, контекст syscall и наличие результата."""
+
+
+@dataclass(frozen=True)
+class AbortSyscall:
+    """Завершить гостя и вернуть ядру ошибку syscall."""
+
+
 # Union-тип всех сигналов для аннотаций
 Signal = (
     LatchPc
@@ -217,6 +270,13 @@ Signal = (
     | Halt
     | SystemControl
     | AcceptPageFault
+    | LatchSyscallSlot
+    | SaveSyscallArg
+    | LoadSyscallArg
+    | LatchSyscallContext
+    | SetUserMode
+    | CheckSysret
+    | AbortSyscall
 )
 
 MPROGRAM: list[list[Signal]] = [
@@ -330,9 +390,46 @@ MPROGRAM: list[list[Signal]] = [
     [SystemControl(Opcode.TRAP_ABORT), LatchMpc(MpcSel.Zero)],
     # [47] PAGE_FAULT, выбирается сигналом MMU
     [AcceptPageFault(), LatchMpc(MpcSel.Zero)],
+    # [48] SET_SYSCALL_PAGE
+    [SystemControl(Opcode.SET_SYSCALL_PAGE), LatchMpc(MpcSel.Zero)],
+    # [49] SYSCALL_CHECK
+    [LatchMpc(MpcSel.SyscallCheck)],
+    # [50] SYSCALL_SLOT: защёлкнуть адрес записи и снять номер
+    [LatchSyscallSlot(), LatchTos(TosSel.FromNos), DStackPop(), LatchMpc(MpcSel.Next)],
+    # [51–54] снять arg3…arg0 в буфер
+    [SaveSyscallArg(3), LatchTos(TosSel.FromNos), DStackPop(), LatchMpc(MpcSel.Next)],
+    [SaveSyscallArg(2), LatchTos(TosSel.FromNos), DStackPop(), LatchMpc(MpcSel.Next)],
+    [SaveSyscallArg(1), LatchTos(TosSel.FromNos), DStackPop(), LatchMpc(MpcSel.Next)],
+    [SaveSyscallArg(0), LatchTos(TosSel.FromNos), DStackPop(), LatchMpc(MpcSel.Next)],
+    # [55] сохранить PC, PTBR и состояние стеков после снятия аргументов
+    [LatchSyscallContext(SyscallContextSel.Save), LatchMpc(MpcSel.Next)],
+    # [56] выбрать стеки обработчика и режим M
+    [LatchSyscallContext(SyscallContextSel.HandlerStacks), SetUserMode(enabled=False), LatchMpc(MpcSel.Next)],
+    # [57] читать слот по физическому адресу через обычный кэш
+    [MemRequest(MemOp.Read), LatchMpc(MpcSel.Next)],
+    # [58] получить и проверить адрес обработчика после ожидания кэша
+    [LatchMdr(MdrSel.FromMem), LatchMpc(MpcSel.SyscallTarget)],
+    # [59–62] передать arg0…arg3 на DStack обработчика
+    [DStackPush(), LoadSyscallArg(0), LatchMpc(MpcSel.Next)],
+    [DStackPush(), LoadSyscallArg(1), LatchMpc(MpcSel.Next)],
+    [DStackPush(), LoadSyscallArg(2), LatchMpc(MpcSel.Next)],
+    [DStackPush(), LoadSyscallArg(3), LatchMpc(MpcSel.Next)],
+    # [63] выполнить обработчик в M
+    [LatchPc(PcSel.FromMdr), LatchMpc(MpcSel.Zero)],
+    # [64] SYSRET: проверить режим и состояние обработчика до изменения стеков
+    [CheckSysret(), LatchMpc(MpcSel.Next)],
+    # [65] сохранить результат и выбрать стеки гостя
+    [LatchMdr(MdrSel.FromTos), LatchSyscallContext(SyscallContextSel.GuestStacks), LatchMpc(MpcSel.Next)],
+    # [66] передать результат гостю
+    [DStackPush(), LatchTos(TosSel.FromMdr), LatchMpc(MpcSel.Next)],
+    # [67] восстановить следующий PC, PTBR и режим U
+    [LatchSyscallContext(SyscallContextSel.RestoreRegisters), SetUserMode(enabled=True), LatchMpc(MpcSel.Zero)],
+    # [68] ошибка syscall: завершить гостя и сигнализировать ядру
+    [AbortSyscall(), LatchMpc(MpcSel.Zero)],
 ]
 
 MPC_PAGE_FAULT = 47
+MPC_SYSCALL_ABORT = 68
 
 MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.NOP: 2,
@@ -375,6 +472,9 @@ MPC_OF_OPCODE: dict[Opcode, int] = {
     Opcode.FAULT_PC: 44,
     Opcode.TRAP_RET: 45,
     Opcode.TRAP_ABORT: 46,
+    Opcode.SET_SYSCALL_PAGE: 48,
+    Opcode.SYSCALL: 49,
+    Opcode.SYSRET: 64,
 }
 
 
