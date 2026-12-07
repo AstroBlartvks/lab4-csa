@@ -8,22 +8,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import ChainMap
-from collections.abc import Container, Iterator
+from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from forth_syntax import (
+    CHAR_PREFIX,
+    MAX_IMAGE,
+    MEMORY_SCOPE,
+    MEMORY_WORDS,
+    PRIMITIVES,
+    Layout,
+    align_up,
+    array_layout,
+    indexed,
+    member,
+    memory_helpers,
+    name_and_index,
+    read_character_literal,
+    structure_layout,
+)
+from forth_syntax import (
+    _TranslateError as _TranslateError,
+)
 from isa import Instruction, Opcode, to_bytes, to_hex
 
 _MMIO_OUT = 0xFFFFFFF2
 _MMIO_IN = 0xFFFFFFF0
 _OPERAND_TOKS = frozenset({":", "variable", "constant", "'", "[char]"})
 _DIRECTIVE_OPERANDS = {"#include": 1, "usenamespace": 1, "static_string": 2, "#define": 2}
-
-
-class _TranslateError(Exception):
-    """Ошибка трансляции Forth-программы."""
 
 
 def _is_str_prefix(source: str, i: int) -> bool:
@@ -48,6 +64,9 @@ def _read_string_token(source: str, i: int) -> tuple[str, int]:
 
 
 def _read_token(source: str, i: int, quote_directive: str | None) -> tuple[str, int]:
+    literal = CHAR_PREFIX.match(source, i)
+    if literal is not None:
+        return read_character_literal(source, literal.end(), literal[1])
     if quote_directive is not None and source[i] == '"':
         end = source.find('"', i + 1)
         if end == -1:
@@ -247,7 +266,105 @@ def _op(code: list[Instruction], op: Opcode, operand: int = 0) -> None:
 
 
 _BYTES_PER_WORD = 4
-_ADDRESS_LIMIT = 1 << 24  # Адрес в JMP, JZ и CALL занимает 24 бита.
+_ADDRESS_LIMIT = MAX_IMAGE  # Адрес в JMP, JZ и CALL занимает 24 бита.
+
+
+def _address_word(
+    name: _Symbol, address: int, code: list[Instruction], words: dict[_Symbol, int], code_base: int
+) -> None:
+    words[name] = code_base + _wlen(code)
+    _lit(code, address)
+    _op(code, Opcode.RET)
+
+
+class _TypedData:
+    def __init__(self) -> None:
+        self.types: dict[_Symbol, Layout] = {}
+        self.objects: dict[_Symbol, tuple[Layout, int]] = {}
+
+    def type_of(self, scope: _Scope, name: str) -> Layout | None:
+        key = scope.resolve(name, self.types)
+        return self.types[key] if key is not None else PRIMITIVES.get(name)
+
+    @staticmethod
+    def number(token: str, scope: _Scope, constants: dict[_Symbol, int]) -> int:
+        key = scope.resolve(token, constants)
+        if key is not None:
+            return constants[key]
+        literal = CHAR_PREFIX.match(token)
+        if literal is not None:
+            token, _ = read_character_literal(token, literal.end(), literal[1])
+        try:
+            return int(token, 0)
+        except ValueError as exc:
+            message = f"Ожидался константный размер или индекс: {token}"
+            raise _TranslateError(message) from exc
+
+    def declarator(self, name: str, layout: Layout, scope: _Scope, constants: dict[_Symbol, int]) -> tuple[str, Layout]:
+        name, count = name_and_index(name)
+        if count is not None:
+            layout = array_layout(layout, self.number(count, scope, constants))
+        return name, layout
+
+    def structure(self, tokens: list[tuple[str, _Scope]], i: int, scope: _Scope, constants: dict[_Symbol, int]) -> int:
+        name = _read_operand((tok for tok, _ in tokens[i : i + 1]), "struct")
+        name, array = name_and_index(name)
+        key = scope.qualify(name)
+        if array is not None or key in self.types or name in PRIMITIVES:
+            message = f"Недопустимое или повторное имя типа: {name}"
+            raise _TranslateError(message)
+        fields: list[tuple[str, Layout]] = []
+        i += 1
+        while i < len(tokens) and tokens[i][0] != "endstruct":
+            type_name = tokens[i][0]
+            layout = self.type_of(scope, type_name)
+            if layout is None:
+                message = f"Неизвестный тип поля {type_name} в {name}"
+                raise _TranslateError(message)
+            field = _read_operand((tok for tok, _ in tokens[i + 1 : i + 2]), type_name)
+            fields.append(self.declarator(field, layout, scope, constants))
+            i += 2
+        if i >= len(tokens):
+            message = f"Структура {name} не закрыта: ожидается endstruct"
+            raise _TranslateError(message)
+        self.types[key] = structure_layout(fields)
+        return i + 1
+
+    def reference(self, token: str, scope: _Scope, constants: dict[_Symbol, int], code: list[Instruction]) -> bool:
+        parts = re.split(r"\.(?![^\[\]]*\])", token)
+
+        def number(value: str) -> int:
+            return self.number(value, scope, constants)
+
+        for size in range(len(parts), 0, -1):
+            prefix = re.fullmatch(r"([^\[\]]+)(?:\[([^\[\]]*)\])?", ".".join(parts[:size]))
+            if prefix is None:
+                continue
+            base, subscript = prefix.groups()
+            object_key = scope.resolve(base, self.objects)
+            if object_key is not None:
+                layout, address = self.objects[object_key]
+                layout, displacement = indexed(layout, subscript, number)
+                value, is_property = member(layout, parts[size:], number, on_type=False)
+                _lit(code, value if is_property else address + displacement + value)
+                return True
+            if subscript is not None or size == len(parts):
+                continue
+            type_layout = self.type_of(scope, base)
+            if type_layout is not None:
+                self._emit_type_reference(type_layout, parts[size:], number, code)
+                return True
+        return False
+
+    @staticmethod
+    def _emit_type_reference(
+        layout: Layout, parts: list[str], number: Callable[[str], int], code: list[Instruction]
+    ) -> None:
+        value, is_property = member(layout, parts, number, on_type=True)
+        if is_property or value:
+            _lit(code, value)
+        if value and not is_property:
+            _op(code, Opcode.ADD)
 
 
 def _wlen(code: list[Instruction]) -> int:
@@ -497,10 +614,9 @@ def _handle_special(  # noqa: C901
         idx += 1
         var_offset = len(data_section)
         data_section.append(0)
-        proc_addr = word_code_base + _wlen(word_code)
-        word_dict[scope.qualify(name)] = proc_addr
-        _lit(word_code, data_base + var_offset * _BYTES_PER_WORD)
-        _op(word_code, Opcode.RET)
+        _address_word(
+            scope.qualify(name), data_base + var_offset * _BYTES_PER_WORD, word_code, word_dict, word_code_base
+        )
         return idx, in_def, cur
 
     if tok == "allot":
@@ -526,6 +642,8 @@ def _handle_special(  # noqa: C901
         name = tokens[idx][0]
         idx += 1
         key = scope.resolve(name, word_dict)
+        if key is None and name in MEMORY_WORDS and (MEMORY_SCOPE, name) in word_dict:
+            key = MEMORY_SCOPE, name
         if key is None:
             raise _TranslateError(name)
         _lit(cur, word_dict[key])
@@ -647,6 +765,7 @@ def _compile_tokens(  # noqa: C901
     data_section: list[int] = []
     word_dict: dict[_Symbol, int] = {}
     const_dict: dict[_Symbol, int] = {}
+    typed = _TypedData()
     symbols = ChainMap(word_dict, const_dict)
     ctrl: list[int] = []
     in_def = False
@@ -697,10 +816,46 @@ def _compile_tokens(  # noqa: C901
 
         key = scope.resolve(tok, symbols)
         if key is not None:
-            if key in word_dict:
+            if key in typed.objects:
+                _lit(cur, typed.objects[key][1])
+            elif key in word_dict:
                 _op(cur, Opcode.CALL, word_dict[key])
             else:
                 _lit(cur, const_dict[key])
+            continue
+
+        if tok == "struct":
+            if in_def:
+                message = "struct допускается только вне определения слова"
+                raise _TranslateError(message)
+            i = typed.structure(tokens, i, scope, const_dict)
+            continue
+
+        layout = typed.type_of(scope, tok)
+        if layout is not None and not in_def:
+            declaration = _read_operand((item for item, _ in tokens[i : i + 1]), tok)
+            name, layout = typed.declarator(declaration, layout, scope, const_dict)
+            key = scope.qualify(name)
+            if key in symbols:
+                message = f"Повторное объявление объекта {name}"
+                raise _TranslateError(message)
+            address = data_base + len(data_section) * _BYTES_PER_WORD
+            size = align_up(layout.size, _BYTES_PER_WORD)
+            if address + size > _ADDRESS_LIMIT:
+                message = f"Переполнение размера или адреса объекта {name}"
+                raise _TranslateError(message)
+            typed.objects[key] = layout, address
+            data_section.extend([0] * (size // _BYTES_PER_WORD))
+            _address_word(key, address, word_code, word_dict, word_code_base)
+            i += 1
+            continue
+
+        if typed.reference(tok, scope, const_dict, cur):
+            continue
+
+        helper = word_dict.get((MEMORY_SCOPE, tok)) if tok in MEMORY_WORDS else None
+        if helper is not None:
+            _op(cur, Opcode.CALL, helper)
             continue
 
         try:
@@ -797,6 +952,8 @@ def _compile_source(
     path = Path(source_path).resolve() if source_path is not None else None
     stack = (path,) if path is not None else ()
     tokens = list(_scoped_tokens(iter(source_tokens), path, _Scope(), {}, stack))
+    helper_scope = _Scope(MEMORY_SCOPE)
+    tokens = [(tok, helper_scope) for tok in memory_helpers({tok for tok, _ in tokens})] + tokens
 
     runtime_base = origin + _BYTES_PER_WORD  # после ведущего JMP
     rt_cstr, addr_cstr = _build_print_cstr(runtime_base)
@@ -814,7 +971,12 @@ def _compile_source(
         raise _TranslateError(message)
     if symbols is not None:
         symbols.update({addr_cstr: "print_cstr", addr_num: "print_num"})
-        symbols.update({address: ".".join(filter(None, name)) for name, address in words.items()})
+        symbols.update(
+            {
+                address: name[1] if name[0] == MEMORY_SCOPE else ".".join(filter(None, name))
+                for name, address in words.items()
+            }
+        )
     return _layout(runtime, wc, mc, ds, word_code_base), origin
 
 
